@@ -312,8 +312,9 @@ init 1001 python:
     def dg_rpg_open(game_id):
         store.dg_rpg_action_draft = u""
         store.dg_rpg_state = dg_rpg.load(dg_rpg_root(), game_id)
-        store.dg_rpg_state["native_resume"]=2
-        dg_rpg.save(dg_rpg_root(),store.dg_rpg_state)
+        if store.dg_rpg_state.get("native_resume") != 2:
+            store.dg_rpg_state["native_resume"]=2
+            dg_rpg.save(dg_rpg_root(),store.dg_rpg_state)
         logging.getLogger("don_gen").info("RPG opened id=%s", game_id)
         renpy.block_rollback()
 
@@ -425,14 +426,17 @@ init 1001 python:
             dg_adult.set_enabled(state, arg, confirmed=bool(arg))
         elif action == "profile":
             dg_rpg.set_source(state, arg)
-        elif action == "remember_narrative":
+        elif action in ("remember_narrative", "remember_script"):
             if store.dg_rpg_pending_turn is not None:
-                state = dg_turn.finish(dg_rpg_root(), store.dg_rpg_pending_turn, arg[0], arg[1])
+                state = dg_turn.finish(dg_rpg_root(), store.dg_rpg_pending_turn, arg[0], arg[1], scripted=(action == "remember_script"))
                 store.dg_rpg_pending_turn = None
                 store.dg_rpg_state = state
                 renpy.block_rollback()
                 return
-            dg_narrative.remember_scene(state, arg[0], arg[1])
+            if action == "remember_script":
+                dg_presentation.record(state, arg[0], arg[1])
+            else:
+                dg_narrative.remember_scene(state, arg[0], arg[1])
         elif action == "spontaneous":
             who=arg
             if state["finished"] or (who is not None and dg_rpg.where_is(state,who)!=state["place"]):
@@ -1990,6 +1994,7 @@ screen dg_rpg_controls(initial_tab="story"):
                     if not dg_camp.enabled(dg_rpg_state) and shift_open:
                         textbutton u"Включить распорядок и время в минутах для этой смены" style "dg_note_button" action Return(("camp_enable",None))
                     textbutton u"Настройки изображений" style "dg_note_button" action Return(("artist", None))
+                    textbutton (u"Рассказчик · локальный текст" if persistent.dg_auto_narrate is False else u"Рассказчик · AI") style "dg_note_button" action Return(("narrator", None))
                     text u"Длительность реплики" style "dg_note_hint"
                     hbox:
                         spacing 14
@@ -2508,7 +2513,7 @@ screen dg_rpg_dialogue(who, phase, topic_index=0, stance="support"):
                 text (u"Изменение отношений: +%d · %s: +%d" %
                       (dg_rpg_last_scene["affinity_gain"] if dg_rpg_last_scene else 0,
                        {"support": u"Доброта", "curious": u"Любознательность", "bold": u"Навык"}[stance],
-                       2 if dg_rpg_last_scene and dg_rpg_last_scene["affinity_gain"] > 1 else 0)) style "dg_text" size 25 color "#ffe2a1"
+                       dg_rpg_last_scene.get("stat_gain",0) if dg_rpg_last_scene else 0)) style "dg_text" size 25 color "#ffe2a1"
             if phase != "result":
                 for choice_id, caption in scene["options"]:
                     textbutton dg_literal(caption) style "dg_navlink" text_size 27 action Return(choice_id)
@@ -2956,9 +2961,9 @@ label dg_rpg_vn_scene(scene_text, cg_possible=True, who=None, scene_identity=Non
         $ dg_scene_next=renpy.display_menu([(u"Вернуться к сцене лагеря","back"),(u"Иллюстрация сцены","cg")],screen="dg_rpg_choice")
         return "cg" if dg_scene_next=="cg" else None
     else:
-        return None
+        return "shown"
 
-# New narrative requires the online narrator. Cached scenes remain readable.
+# Only authored game outcomes can use the local path. Free-form AI is separate.
 label dg_rpg_narrate(kind, who, identity, source_text, choices=None):
     $ dg_narrative_key = dg_narrative.context(dg_rpg_state,kind,who,identity)["scene_id"]
     $ dg_narrative_saved = dg_narrative.read_scene(dg_rpg_state,dg_narrative_key)
@@ -2966,21 +2971,30 @@ label dg_rpg_narrate(kind, who, identity, source_text, choices=None):
         if dg_rpg_pending_turn is not None:
             $ dg_rpg_apply("remember_narrative",(dg_narrative_key,dg_narrative_saved["text"]))
         return dg_narrative_saved["text"]
-    while True:
+    while persistent.dg_auto_narrate is not False:
         if not dg_runtime.app.client.authenticated():
-            call dg_connect from dg_return_dg_connect_1
-            if not dg_runtime.app.client.authenticated():
-                return None
-        $ dg_rpg_run("chapter",dg_rpg_auto_generate,kind,who,identity,source_text,choices)
-        if not dg_runtime.app.error:
-            $ dg_rpg_apply("remember_narrative",(dg_narrative_key,dg_runtime.app.result))
-            return dg_runtime.app.result
-        call screen dg_rpg_error
-        menu (screen="dg_rpg_choice"):
-            "Повторить генерацию сцены":
-                pass
-            "Вернуться в лагерь":
-                return None
+            menu (screen="dg_rpg_choice"):
+                "Подключить AI-рассказчика":
+                    call dg_connect from dg_return_dg_connect_1
+                "Играть с локальным текстом (AI можно вернуть в настройках)":
+                    $ persistent.dg_auto_narrate = False
+                "Вернуться в лагерь":
+                    return None
+        if persistent.dg_auto_narrate is not False and dg_runtime.app.client.authenticated():
+            $ dg_rpg_run("chapter",dg_rpg_auto_generate,kind,who,identity,source_text,choices)
+            if not dg_runtime.app.error:
+                $ dg_rpg_apply("remember_narrative",(dg_narrative_key,dg_runtime.app.result))
+                return dg_runtime.app.result
+            call screen dg_rpg_error
+            menu (screen="dg_rpg_choice"):
+                "Повторить запрос сцены":
+                    pass
+                "Продолжить с локальным текстом":
+                    $ persistent.dg_auto_narrate = False
+                "Вернуться в лагерь":
+                    return None
+    $ dg_rpg_apply("remember_script",(dg_narrative_key,source_text))
+    return source_text
 
 label dg_rpg_vn_choice(story_text, choice_pairs, who=None, scene_identity=None):
     if scene_identity is not None:
@@ -3002,7 +3016,8 @@ label dg_rpg_vn_dialogue(who, phase, topic_index=0, stance="support"):
     elif phase == "choice":
         $ dg_rpg_vn_dlg = dg_dialogue.topic(dg_rpg_state, who, topic_index)
     else:
-        $ dg_rpg_vn_dlg = dg_dialogue.outcome(dg_rpg_state, who, topic_index, stance)
+        # Do not recompute the reply after the conversation changed friendship.
+        $ dg_rpg_vn_dlg = dg_rpg_last_scene
     $ dg_rpg_vn_dlg = dg_narrative.decorate_dialogue(dg_rpg_state,who,phase,dg_rpg_vn_dlg,topic_index,stance)
     $ dg_npc_situation_id = "%s:%d:%s:%d" % (who,topic_index,phase,dg_rpg_state["dialogue_counts"].get("%d:%s" % (dg_rpg_state["day"],who),0))
     if phase != "topics" or dg_rpg_state.get("dialogue_clock", {}).get("who") != who:
@@ -3251,7 +3266,7 @@ label dg_rpg_dispatch:
         call screen dg_diagnostics
         jump dg_rpg_loop
     if dg_rpg_cmd == "narrator":
-        $ persistent.dg_auto_narrate = not getattr(persistent,"dg_auto_narrate",True)
+        $ persistent.dg_auto_narrate = persistent.dg_auto_narrate is False
         jump dg_rpg_loop
     if dg_rpg_cmd == "artist":
         call screen dg_rpg_artist_settings
@@ -3290,6 +3305,8 @@ label dg_rpg_dispatch:
         $ dg_rpg_focus = dg_rpg_value
         $ dg_rpg_spontaneous = dg_narrative.spontaneous(dg_rpg_state,dg_rpg_focus)
         call dg_rpg_vn_scene(dg_rpg_spontaneous["text"],False,dg_rpg_focus,dg_rpg_spontaneous["id"]) from dg_return_dg_rpg_vn_scene_4
+        if _return != "shown":
+            jump dg_rpg_loop
         menu (screen="dg_rpg_choice"):
             "Ответить своим действием / репликой":
                 $ dg_rpg_hybrid_mode = "npc" if dg_rpg_focus is not None else "free"
@@ -3912,7 +3929,7 @@ screen dg_rpg_context(who=None):
                 xsize 1080 ysize 510 mousewheel True scrollbars "vertical"
                 vbox:
                     spacing 14 xsize 1040
-                    if dg_rpg_state.get('card_table',{}).get('phase') in ('playing','round_done') and dg_rpg_state['card_table']['day']==dg_rpg_state['day']:
+                    if dg_rpg_state['place']=='canteen' and dg_rpg_state.get('card_table',{}).get('phase') in ('playing','round_done') and dg_rpg_state['card_table']['day']==dg_rpg_state['day']:
                         textbutton u"Вернуться к карточному столу" style "dg_camp_action" action Return(("card_table",None))
                     textbutton u"Своё действие" style "dg_camp_action" action Return(("hybrid",None))
                     if who and dg_rpg.where_is(dg_rpg_state, who) == dg_rpg_state["place"]:
@@ -3951,7 +3968,8 @@ screen dg_rpg_camp:
             text (u"Лагерный день · "+dg_rpg.camp_time(dg_rpg_state)+u" · "+__import__("dg_schedule").WEEK[__import__("dg_schedule").weekday(dg_rpg_state)]) size 32 color "#65D8D0"
             text (dg_world.weather(dg_rpg_state)[1]+u" · "+(u"После травмы: отдых и спокойные занятия" if __import__("dg_risk").injured(dg_rpg_state) else u"Самочувствие: обычное")) size 22 color "#A9B9C6"
             if __import__('dg_cards').public(dg_rpg_state):
-                textbutton u"Открыть карточный стол" style "dg_camp_action" action Return(("table",None))
+                if dg_rpg_state['place']=='canteen' and dg_rpg_state['card_table']['phase']!='finished':
+                    textbutton u"Открыть карточный стол" style "dg_camp_action" action Return(("table",None))
                 $ card_view=__import__('dg_cards').public(dg_rpg_state)
                 text (u"Стол «21»: твои карты "+u", ".join(str(v) for v in card_view['hero'])+u" · соперник: "+u", ".join(str(v) for v in card_view['dealer'])) size 22 color "#65D8D0"
             text (u"Сегодня: "+(u" · ".join(row['title']+u" %02d:%02d"%(row['start']//60,row['start']%60) for row in __import__('dg_schedule').events(dg_rpg_state)) or u"свободный день по распорядку")) size 22 color "#F2E4BB" xmaximum 1630
@@ -3976,7 +3994,7 @@ screen dg_rpg_camp:
                                 elif row["place"]!=dg_rpg_state["place"]:
                                     textbutton u"Отправиться к месту" style "dg_camp_nav" action Return(("go",row["place"]))
                                 else:
-                                    text u"Дождись ответственного или вернись в подходящее время." size 22 color "#A9B9C6"
+                                    text (row.get("reason") or u"Дождись ответственного или вернись в подходящее время.") size 22 color "#A9B9C6"
             textbutton u"Назад" style "dg_camp_nav" action Return(False)
     key "K_ESCAPE" action Return(False)
 
@@ -4185,12 +4203,17 @@ screen dg_rpg_card_table:
     key "K_ESCAPE" action Return(False)
 
 label dg_rpg_card_table_label:
+    if not __import__('dg_cards').public(dg_rpg_state):
+        jump dg_rpg_loop
+    if dg_rpg_state['place'] != 'canteen':
+        $ renpy.notify(u"Карточный стол в столовой.")
+        jump dg_rpg_loop
     call screen dg_rpg_card_table
     if not _return:
         jump dg_rpg_loop
     $ dg_card_key=_return
     $ dg_rpg_apply('camp',dg_card_key)
-    if dg_rpg_state['card_table']['phase']=='finished':
+    if dg_rpg_state['card_table']['phase']=='finished' or not __import__('dg_cards').public(dg_rpg_state):
         call dg_rpg_vn_scene(dg_rpg_last_camp['text'],False,'el','cards:'+dg_hybrid.fingerprint(dg_rpg_state)) from dg_return_card_finale
         jump dg_rpg_loop
     $ dg_card_text=u'[narrator] '+dg_rpg_last_camp['text']+u' '+__import__('dg_cards').public(dg_rpg_state)['rules']

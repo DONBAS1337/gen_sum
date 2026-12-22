@@ -110,9 +110,20 @@ def deleted(root):
 
 def restore(root,key):
     base,folder,m=_read(root,key);dest=dict(_parts(base,m['id']))
-    with io.open(os.path.join(folder,'state.json'),'r',encoding='utf-8') as f:state=json.load(f)
-    __import__('dg_rpg').validate(state)
-    if state['id']!=m['id']:raise ValueError('Shift identity mismatch')
+    import dg_rpg
+    marker = _inside(base, os.path.join(base, '_removed', m['id'] + '.json'))
+    if not os.path.isfile(marker):
+        raise ValueError('Missing shift removal record')
+    with io.open(marker, 'r', encoding='utf-8') as stream:
+        record = json.load(stream)
+    if not isinstance(record, dict) or record.get('id') != m['id'] or record.get('key') != key or record.get('purged'):
+        raise ValueError('Shift identity mismatch')
+    dg_rpg.load_candidates(m['id'], [
+        os.path.join(folder, name) for name in ('state.json', 'backup.json')
+        if name in m['parts']])
+    for name in ('state.json', 'backup.json'):
+        if name not in m['parts'] and os.path.lexists(dest[name]):
+            raise ValueError('Another shift already occupies this slot')
     for name in m['parts']:
         _tree(base,dest[name])
         if os.path.lexists(dest[name]):raise ValueError(u'Смена с таким идентификатором уже существует. Ничего не перезаписано.')

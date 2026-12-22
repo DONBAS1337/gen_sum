@@ -46,7 +46,7 @@ def options(state):
     if 'camp_life' not in state or state['finished'] or dg_camp.in_intro(state):return []
     result=[];now=_now(state)
     def add(key,title,who,place,minutes=5):
-        result.append({'key':key,'title':title,'who':who,'place':place,'minutes':minutes,'story':u'Явная договорённость, срок и фактическое выполнение; слова не заменяют поступок.','ready':state['place']==place and dg_rpg.where_is(state,who)==place})
+        result.append({'key':key,'title':title,'who':who,'place':place,'minutes':minutes,'story':u'Явная договорённость, срок и фактическое выполнение; слова не заменяют поступок.','ready':state['energy']>=3 and state['place']==place and dg_rpg.where_is(state,who)==place})
     for who,name in dg_rpg.at_place(state):
         if who not in __import__('dg_life').PEERS or who not in state['met']:continue
         openrows=[r for r in rows(state) if r['who']==who and r['status'] in ('open','performed')]

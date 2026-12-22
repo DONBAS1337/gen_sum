@@ -78,7 +78,15 @@ if (Test-Path -LiteralPath $Dest) {
 
 # Overlay new scripts/assets but preserve user-supplied workflow JSON and
 # optional private images already installed inside the DON-GEN folder.
-Copy-Item -Path (Join-Path $Source "*") -Destination $Dest -Force -Recurse
+foreach ($Entry in Get-ChildItem -LiteralPath $Source) {
+    $Target = Join-Path $Dest $Entry.Name
+    if ($Entry.Name -like "comfy_workflow_*_api.json" -and (Test-Path -LiteralPath $Target -PathType Leaf)) {
+        Write-Host "Keeping local workflow: $($Entry.Name)"
+        continue
+    }
+    if ($Entry.Name -in @("__pycache__", "resource_sources.json")) { continue }
+    Copy-Item -LiteralPath $Entry.FullName -Destination $Dest -Force -Recurse
+}
 
 $ResourceConfig = Join-Path $Dest "resource_sources.json"
 $ResourceLinks = @{}
@@ -145,6 +153,6 @@ Get-ChildItem -LiteralPath $Dest -Recurse -File -ErrorAction SilentlyContinue |
 Write-Host ""
 Write-Host "DON-GEN installed: $Dest"
 Write-Host "No other mods were modified."
-Write-Host "New story scenes require an AI connection. Map resources load locally."
+Write-Host "Camp actions support local text. Free-form AI scenes require a connection."
 Write-Host "Local image generation requires a running ComfyUI at 127.0.0.1:8188."
 

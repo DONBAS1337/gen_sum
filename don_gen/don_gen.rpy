@@ -617,10 +617,10 @@ screen dg_login():
         textbutton u"Войти через ChatGPT" style "dg_primary" xalign 0.5 action Return("login")
         if dg_runtime.app.stories:
             textbutton u"Читать сохранённые истории" style "dg_act" xalign 0.5 action Return("offline")
-        textbutton u"Открыть RPG без входа" style "dg_act" xalign 0.5 action Return("offline")
+        textbutton u"Открыть RPG без входа" style "dg_act" xalign 0.5 action Return("local_rpg")
         null height 6
         text u"Вход откроется в браузере. Завязка и текст истории отправляются в ChatGPT и расходуют лимиты вашего аккаунта." style "dg_small" xmaximum 860 text_align 0.5 xalign 0.5
-    use dg_narrator(u"Чтобы начать, подключите аккаунт ChatGPT. Отдельный ключ API и другие программы не нужны.")
+    use dg_narrator(u"В RPG можно играть без входа. Для генерации новых сцен подключите ChatGPT.")
 
 screen dg_home():
     modal True
@@ -993,8 +993,13 @@ label don_gen:
             hide screen dg_scene
             $ dg_current = None
             return
+        if _return == "local_rpg":
+            $ persistent.dg_auto_narrate = False
+            jump dg_rpg_main
         if _return == "login":
             call dg_connect
+            if dg_runtime.app.client.authenticated():
+                $ persistent.dg_auto_narrate = True
     jump dg_menu
 
 label dg_connect:

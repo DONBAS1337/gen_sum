@@ -153,11 +153,25 @@ def set_source(state, source):
 
 
 def validate(state):
+    if not isinstance(state, dict) or state.get("version") != 1:
+        raise ValueError("Unsupported save format")
     if type(state.get("cabin_inside", False)) is not bool:
         raise ValueError("Invalid cabin room view")
     if type(state.get("music_inside",False)) is not bool:raise ValueError("Invalid music room view")
-    if not isinstance(state, dict) or state.get("version") != 1:
-        raise ValueError("Unsupported save format")
+    if type(state.get("energy")) is not int or not 0 <= state["energy"] <= 100:
+        raise ValueError("Invalid energy")
+    if type(state.get("finished")) is not bool or state.get("source") not in WORLD_PROFILES:
+        raise ValueError("Invalid shift metadata")
+    if any(type(state.get(k)) is not int for k in ("day", "duration", "slot")):
+        raise ValueError("Invalid shift clock")
+    for field in ("journal", "met", "milestones"):
+        if not isinstance(state.get(field), list):
+            raise ValueError("Invalid shift history")
+    if not isinstance(state.get("visits"), dict):
+        raise ValueError("Invalid visit counts")
+    for field, keys in (("stats", ("kindness", "curiosity", "skill")), ("affinity", NPC_NAMES)):
+        if not isinstance(state.get(field), dict) or any(type(state[field].get(k)) is not int for k in keys):
+            raise ValueError("Invalid shift counters")
     __import__('dg_memory').validate(state)
     __import__('dg_agents').validate(state)
     __import__('dg_housing').validate(state)
@@ -499,6 +513,7 @@ def conversation(state, who, topic_index, stance):
     gain = outcome["affinity"]+bonus if repeated == 0 else 1
     if first_meeting:
         gain += 2
+    gain = min(gain, 100 - state["affinity"][who])
     stat_gain = 2 if repeated == 0 else 0
     state["affinity"][who] = min(100, state["affinity"][who] + gain)
     state["stats"][outcome["stat"]] += stat_gain
@@ -507,7 +522,7 @@ def conversation(state, who, topic_index, stance):
     scene = {
         "day": state["day"], "slot": state["slot"], "who": who,
         "topic": outcome["topic"], "stance": stance,
-        "text": outcome["text"], "affinity_gain": gain
+        "text": outcome["text"], "affinity_gain": gain, "stat_gain": stat_gain
     }
     state["dialogue_history"].append(scene)
     state["dialogue_history"] = state["dialogue_history"][-80:]
@@ -663,6 +678,17 @@ def _path(root, game_id):
     return os.path.join(root, "_rpg", game_id + ".json")
 
 
+_INVALID_SAVE = (ValueError, KeyError, TypeError, AttributeError, IndexError, OverflowError)
+
+
+def _read_slot(path, game_id):
+    with io.open(path, "r", encoding="utf-8") as stream:
+        state = validate(json.load(stream))
+    if state.get("id") != game_id:
+        raise ValueError("RPG save belongs to another shift")
+    return state
+
+
 def save(root, state):
     validate(state)
     if __import__('dg_sessions').removed(root,state['id']):raise ValueError('This shift was removed; restore it from trash first')
@@ -682,8 +708,16 @@ def save(root, state):
             stream.flush()
             os.fsync(stream.fileno())
         if os.path.isfile(path):
-            __import__('dg_atomic').retry(lambda:shutil.copy2(path,backup_temporary))
-            __import__('dg_atomic').replace(backup_temporary,path+'.bak')
+            # Never rotate a broken primary over the last recoverable copy.
+            # I/O failures still abort the save before either file changes.
+            try:
+                _read_slot(path, state["id"])
+            except _INVALID_SAVE:
+                __import__('logging').getLogger('don_gen').warning(
+                    'Keeping existing RPG backup id=%s', state["id"])
+            else:
+                __import__('dg_atomic').retry(lambda:shutil.copy2(path,backup_temporary))
+                __import__('dg_atomic').replace(backup_temporary,path+'.bak')
         __import__('dg_atomic').replace(temporary,path)
     finally:
         if os.path.isfile(temporary):
@@ -694,12 +728,15 @@ def save(root, state):
 
 def load(root, game_id):
     path = _path(root, game_id)
-    for candidate in (path, path + ".bak"):
+    return load_candidates(game_id, (path, path + ".bak"))
+
+
+def load_candidates(game_id, paths):
+    for candidate in paths:
         try:
-            with io.open(candidate, "r", encoding="utf-8") as stream:
-                return validate(json.load(stream))
-        except (IOError, OSError, ValueError, KeyError, TypeError) as exc:
-            __import__('logging').getLogger('don_gen').warning('RPG save candidate failed id=%s backup=%s error=%s',game_id,candidate.endswith('.bak'),type(exc).__name__)
+            return _read_slot(candidate, game_id)
+        except (IOError, OSError) + _INVALID_SAVE as exc:
+            __import__('logging').getLogger('don_gen').warning('RPG save candidate failed id=%s backup=%s error=%s',game_id,candidate.endswith(('.bak', 'backup.json')),type(exc).__name__)
             continue
     raise IOError("Could not load RPG save")
 
@@ -709,11 +746,11 @@ def list_games(root):
     if not os.path.isdir(folder):
         return []
     games = []
-    for name in os.listdir(folder):
-        if not re.match(r"^[a-f0-9]{32}\.json$", name):
-            continue
+    slots = set(name[:32] for name in os.listdir(folder)
+                if re.match(r"^[a-f0-9]{32}\.json(?:\.bak)?$", name))
+    for game_id in slots:
         try:
-            state = load(root, name[:-5])
+            state = load(root, game_id)
             games.append({
                 "id": state["id"], "name": state["hero"]["name"],
                 "day": state["day"], "duration": state["duration"],

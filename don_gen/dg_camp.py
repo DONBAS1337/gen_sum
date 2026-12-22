@@ -158,6 +158,10 @@ def cards(state):
         rows=[r for r in rows if not r['key'].startswith('job:') and r['key'] not in ('job_issue','event:outing','event:weekly_disco')]
     add('wait',u'Подождать 10 минут',state['place'],None,10,u'Герой ждёт, пока лагерный день идёт своим чередом.')
     if minute>=1260:add('sleep',u'Вернуться в домик и лечь спать',state['housing']['cabin'],None,1440-minute,u'Вечерние дела закончены. Герой ложится спать до утреннего подъёма.')
+    if state['energy'] < 8:
+        for row in rows:
+            if row['key'].startswith('job:'):
+                row.update(ready=False, reason=u'Для работы нужно не меньше 8 сил. Сначала отдохни.')
     priority='cards:' if state.get('card_table',{}).get('phase') in ('playing','round_done') else 'clue:' if state.get('clues',{}).get('active') else None
     if priority:rows.sort(key=lambda r:(not r['key'].startswith(priority),r['key'].endswith('listen') or ':exclusive:' in r['key']))
     return rows
