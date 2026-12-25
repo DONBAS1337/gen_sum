@@ -61,7 +61,7 @@ def edit(state, who, key, value):
 def enabled(state):
     return data(state).get('apply_portraits', False)
 
-def enrich(context, state, present, focus=None, outcome=None):
+def enrich(context, state, present, focus=None, outcome=None, specific=None):
     """Use only the eligible cast. No unplayed story plans in network requests."""
     import dg_rpg
     codes = ([focus] if focus else list(present))
@@ -78,7 +78,17 @@ def enrich(context, state, present, focus=None, outcome=None):
     if outcome:
         context['next_outcome'] = outcome
         context['binding_game_result'] = outcome
-    return DIRECTIVE if selected or outcome else u''
+    rules = DIRECTIVE if selected or outcome else u''
+    if focus and focus in present:
+        import dg_reunion
+        memory=dg_reunion.recall(state,focus,context.get('player_action_untrusted_text',u''),specific)
+        if memory:
+            context['personal_recall']=memory
+            rules+=dg_reunion.RULE
+        if specific:
+            context['direct_speaker']=focus
+            rules+=u' Дай реплику только выбранному собеседнику, не говори за героя.'
+    return rules
 
 def open_day(state):
     return bool(not state['finished'] and 'camp_life' in state and
@@ -184,6 +194,17 @@ def outcome(state, command):
     import dg_rpg, dg_camp, dg_personality
     _check(open_day(state) and isinstance(command,(tuple,list)) and len(command)==2)
     kind,arg = command
+    if kind in ('attend','reunion'):
+        import dg_reunion
+        if kind=='attend':
+            result=dg_reunion.attend(state,arg)
+        else:
+            _check(isinstance(arg,(list,tuple)) and len(arg)==3 and arg[1] in ('listen','meet'))
+            result=dg_reunion.respond(state,arg)
+        if (kind=='attend' or arg[1]=='listen') and can_continue(state,result['who']):
+            state['dialogue_clock']=dict(who=result['who'],rounds=1,private=True)
+            result['reply']=True
+        return result
     loc = state['place']
     who = None
     minute = dg_clock.minute(state)
@@ -277,6 +298,7 @@ def validate(state):
         return
     rec = data(state)
     _check(isinstance(rec,dict) and type(rec.get('apply_portraits',False)) is bool)
+    __import__('dg_reunion').validate(state)
     freqs=rec.get('frequency',{})
     _check(isinstance(freqs,dict) and all(w in PEERS and type(v) is int and v in dict(FREQUENCIES) for w,v in freqs.items()))
     portraits = rec.get('portraits',{})
@@ -313,7 +335,12 @@ def validate(state):
                and r.get('stat') in dict(STATS) and type(r.get('ok')) is bool)
 
 def configure(state, action, arg):
-    if action=='profile':
+    if action=='pin':
+        __import__('dg_reunion').pin(state,*arg)
+    elif action=='dismiss':
+        _check(arg[1] in ('later','decline'))
+        __import__('dg_reunion').respond(state,arg)
+    elif action=='profile':
         edit(state,*arg)
     elif action=='toggle':
         writable(state)['apply_portraits']=not enabled(state)
@@ -436,6 +463,15 @@ def last_line(state, who):
     """Only show the most recent exchange with this speaker in this conversation."""
     import dg_stage
     if not who or state.get('dialogue_clock',{}).get('who')!=who:
+        return u''
+    if state['dialogue_clock'].get('private'):
+        lines=state.get('presentation',{}).get('lines',[])
+        for row in reversed(lines):
+            if row['scene']!=lines[-1]['scene'] or row['day']!=state['day'] or row['place']!=state['place']:
+                break
+            if row['who']==who:
+                line=u' '.join(row['text'].split())
+                return line if len(line)<=100 else u'…'+line[-99:]
         return u''
     history=state.get('hybrid_history',[])
     if not history:

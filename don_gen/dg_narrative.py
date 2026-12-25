@@ -130,6 +130,8 @@ def event_fingerprint(state, kind, who, identity, moment=None):
     if __import__("dg_clock").enabled(state):parts.append(_u(__import__("dg_clock").absolute(state)))
     if state.get('sandbox_next',{}).get('apply_portraits'):
         parts.append(json.dumps(state['sandbox_next'].get('portraits',{}),sort_keys=True,ensure_ascii=True))
+    if who and __import__('dg_reunion').pins(state,who):
+        parts.append(json.dumps(__import__('dg_reunion').pins(state,who),sort_keys=True,ensure_ascii=True))
     if moment is not None:
         parts.append(_u(moment))
     return hashlib.sha256(u"|".join(parts).encode("utf-8")).hexdigest()

@@ -18,6 +18,7 @@ init 1001 python:
     import dg_stage
     import dg_map
     import dg_next
+    import dg_reunion
     import dg_resources
     import dg_turn
     import dg_agents
@@ -347,6 +348,9 @@ init 1001 python:
                     result = dg_next.outcome(pending["state"], arg)
                 dg_rpg.validate(pending["state"])
                 pending.update(who=result["who"], intention=result["title"], result=result["text"], next_scene=True)
+                if result.get("private"):
+                    pending.update(private=True,return_to=result.get("return_to"))
+                    context["present"] = [result["who"]]
                 store.dg_rpg_scene_context = context
                 store.dg_rpg_state = pending["state"]
                 store.dg_rpg_pending_turn = pending
@@ -680,7 +684,7 @@ init 1001 python:
         if kind in ('result','npc_result') and dg_rpg_scene_context is not None:
             present=list(dg_rpg_scene_context['present'])
             context['scene_identity']['present_people']=[(code,dg_rpg.NPC_NAMES[code]) for code in present]
-        instructions += dg_next.enrich(context,state,present,who,pending.get("result") if pending and pending.get("next_scene") else None)
+        instructions += dg_next.enrich(context,state,present,who,pending.get("result") if pending and pending.get("next_scene") else None, pending.get("return_to") if pending else None)
         prompt = json.dumps(context, ensure_ascii=False, sort_keys=True)
         instructions+=u" "+dg_adult.scene_policy(state,who)+u" "+dg_stage.FORMATTING
         if not app.models:
@@ -1924,6 +1928,8 @@ screen dg_rpg_error:
 screen dg_rpg_hub(initial_show=True):
     modal True
     default selected_person = 0
+    default dg_return_offer = dg_reunion.offer(dg_rpg_state)
+    default dg_due_meeting = dg_reunion.reminder(dg_rpg_state)
     default show_interface = initial_show
     default dialogue_open = True
     default hide_hint = False
@@ -2008,6 +2014,10 @@ screen dg_rpg_hub(initial_show=True):
                 textbutton u"Личное" style "dg_camp_nav" action Return(("relationship",selected_who))
         if dg_visits.current(dg_rpg_state):
             textbutton (dg_rpg.NPC_NAMES[dg_visits.current(dg_rpg_state)["who"]]+u" хочет поговорить") style "dg_camp_nav" xalign .5 ypos 768 action Return(("visit",None))
+        elif dg_due_meeting:
+            textbutton (dg_next.stamp(dg_due_meeting["minute"])+u"  ·  "+dg_rpg.NPC_NAMES[dg_due_meeting["who"]]+u"  ·  "+dg_rpg.PLACE_NAMES[dg_due_meeting["place"]]) style "dg_camp_nav" xalign .5 ypos 768 action Return(("revisit",dg_due_meeting["who"]))
+        elif dg_return_offer:
+            textbutton (dg_rpg.NPC_NAMES[dg_return_offer["who"]]+u"  ·  "+dg_return_offer["title"]) style "dg_camp_nav" xalign .5 ypos 768 action Return(("revisit",dg_return_offer["who"]))
         if dialogue_open:
             frame:
                 at dg_panel_appear
@@ -2213,7 +2223,7 @@ screen dg_rpg_hybrid_input(mode, who=None):
                 if mode == "free":
                     text u"Опиши, что ты делаешь сейчас. Можно описать несколько связанных шагов. Перед подтверждением игра покажет ближайший шаг и его последствия." style "dg_note_body"
                 elif dg_chat_option:
-                    text (u"Прямая реплика · 6 сил и %d мин. Сложные действия потребуют подтверждения." % __import__("dg_pacing").dialogue_minutes(dg_rpg_state)) style "dg_note_hint"
+                    text ((u"Наедине · " if dg_rpg_state.get("dialogue_clock",{}).get("private") and dg_rpg_state["dialogue_clock"].get("who")==who else u"")+u"Прямая реплика · 6 сил и %d мин. Сложные действия потребуют подтверждения." % __import__("dg_pacing").dialogue_minutes(dg_rpg_state)) style "dg_note_hint"
                 else:
                     text u"Опиши один поступок или реплику. Затем можно проверить ход и продолжить сцену с ИИ." style "dg_note_body"
                 frame:
@@ -3304,6 +3314,10 @@ label dg_rpg_loop:
         call screen dg_rpg_controls(dg_initial_tab)
         $ dg_rpg_cmd, dg_rpg_value = dg_presentation.command(_return,"noop")
 label dg_rpg_dispatch:
+    if dg_rpg_cmd == "revisit":
+        $ dg_next_who = dg_rpg_value
+        $ dg_next_tab = "memory"
+        jump dg_next_board_label
     if dg_rpg_cmd == "planner":
         $ dg_next_tab = dg_rpg_value
         jump dg_next_board_label
@@ -4404,6 +4418,9 @@ screen dg_next_board(tab, actor=None):
     key "rollforward" action NullAction()
     key "K_ESCAPE" action Return(("back",None))
     default dials = (0,0,0)
+    default dg_mem_count = 8
+    default dg_mem_offer = dg_reunion.offer(dg_rpg_state) if tab=="memory" else None
+    default dg_mem_slot = dg_reunion.appointment(dg_rpg_state,dg_mem_offer["who"]) if dg_mem_offer else None
     $ ns = dg_rpg_state
     $ nr = dg_next.data(ns)
     $ now = dg_clock.minute(ns)
@@ -4415,12 +4432,12 @@ screen dg_next_board(tab, actor=None):
         background Solid("#142532")
         xpos 60 ypos 52 xsize 428 ysize 976 padding (30,32)
         vbox:
-            spacing 18 xsize 368
+            spacing 12 xsize 368
             text u"Моя смена" style "dg_rpg_heading"
             text dg_rpg.camp_time(ns) style "dg_rpg_hint"
             text (dg_rpg.PLACE_NAMES[ns["place"]]+u"  ·  сил %d" % ns["energy"]) style "dg_rpg_body" size 24
             null height 20
-            for key_id, caption in (("day",u"План дня"),("team",u"Вместе"),("case",u"Тихий эфир"),("story",u"Мой сюжет"),("cast",u"Характеры")):
+            for key_id, caption in (("day",u"План дня"),("team",u"Вместе"),("case",u"Тихий эфир"),("story",u"Мой сюжет"),("cast",u"Характеры"),("memory",u"Память и встречи")):
                 textbutton caption style "dg_rpg_button" selected (key_id == tab) action Return(("tab",key_id))
             null height 14
             if nr.get("last_roll"):
@@ -4439,7 +4456,62 @@ screen dg_next_board(tab, actor=None):
         side_spacing 18
         vbox:
             spacing 18 xsize 1240
-            if tab == "cast":
+            if tab == "memory":
+                text u"Память и встречи" style "dg_rpg_heading"
+                if dg_mem_offer:
+                    $ return_actor = dg_mem_offer["who"]
+                    $ return_item = dg_mem_offer["subject"]
+                    text (dg_rpg.NPC_NAMES[return_actor]+u"  ·  "+dg_mem_offer["title"]) style "dg_rpg_body" color "#75E1D2"
+                    if return_item["kind"]=="memory":
+                        text (u"День %d  ·  " % return_item["day"] + dg_literal(return_item["intention"])) style "dg_rpg_hint"
+                    else:
+                        text dg_literal(return_item["title"]) style "dg_rpg_hint"
+                    hbox:
+                        spacing 12
+                        textbutton u"Выслушать  ·  5 мин, 3 силы" style "dg_rpg_button" xsize 480 sensitive (ns["energy"]>=3) action Return(("episode",("reunion",(dg_mem_offer["key"],"listen",None))))
+                        textbutton u"Через час" style "dg_rpg_tab" xsize 260 action Return(("dismiss",(dg_mem_offer["key"],"later",None)))
+                        textbutton u"Закрыть тему" style "dg_rpg_tab" xsize 300 action Return(("dismiss",(dg_mem_offer["key"],"decline",None)))
+                    if dg_mem_slot:
+                        textbutton (u"Договориться на завтра в "+dg_next.stamp(dg_mem_slot[1])+u"  ·  "+dg_rpg.PLACE_NAMES[dg_mem_slot[2]]+u"  ·  5 мин, 3 силы") style "dg_rpg_button" sensitive (ns["energy"]>=3) action Return(("episode",("reunion",(dg_mem_offer["key"],"meet",dg_mem_slot))))
+                $ meeting_list = dg_reunion.meetings(ns)
+                if meeting_list:
+                    text u"Встречи" style "dg_rpg_heading" size 32
+                    for date_row in meeting_list[:8]:
+                        text (u"День %d  ·  " % date_row["day"] + dg_next.stamp(date_row["minute"])+u"  ·  "+dg_rpg.NPC_NAMES[date_row["who"]]+u"  ·  "+dg_rpg.PLACE_NAMES[date_row["place"]]+u"  ·  "+dg_reunion.STATUS[date_row["status"]]) style "dg_rpg_body" size 24
+                        $ meeting_subject = dg_reunion.meeting_topic(ns,date_row)
+                        if meeting_subject:
+                            text dg_literal(meeting_subject["intention"]) style "dg_rpg_hint"
+                        if date_row["status"]=="open" and not ns["finished"]:
+                            hbox:
+                                spacing 12
+                                textbutton u"Договорённости" style "dg_rpg_tab" xsize 360 action Return(("deeds",("commitments",date_row["who"])))
+                                if dg_reunion.ready(ns,date_row):
+                                    textbutton u"Побыть вместе  ·  10 мин, 3 силы" style "dg_rpg_tab" xsize 550 action Return(("episode",("attend",date_row["id"])))
+                                if ns["place"]!=date_row["place"]:
+                                    textbutton u"Пойти туда" style "dg_rpg_tab" xsize 300 action Return(("go",date_row["place"]))
+                text u"Общие воспоминания" style "dg_rpg_heading" size 32
+                text u"Можно закрепить четыре фрагмента на человека. В беседе с ним ChatGPT получит до двух закреплённых фрагментов вместе с обычной историей. Снятие закрепления сохраняет историю." style "dg_rpg_hint"
+                grid 4 3:
+                    spacing 8
+                    for code, full_name in citizens:
+                        textbutton full_name style "dg_rpg_tab" xsize 298 ysize 58 text_size 21 padding (8,8) selected (code==selected_actor) action Return(("actor",code))
+                    for empty_cell in range(12-len(citizens)):
+                        null width 298 height 58
+                $ memory_rows = dg_reunion.history(ns,selected_actor)
+                $ memory_full = len(dg_reunion.pins(ns,selected_actor))>=dg_reunion.LIMIT
+                if not memory_rows:
+                    text u"Совместных сцен пока нет." style "dg_rpg_hint"
+                for mem_row in memory_rows[:dg_mem_count]:
+                    hbox:
+                        spacing 14
+                        text (u"День %d  ·  " % mem_row["day"] + dg_rpg.PLACE_NAMES[mem_row["place"]]) style "dg_rpg_body" size 25 xsize 750 yalign .5
+                        textbutton (u"Открепить" if mem_row["pinned"] else u"Закрепить") style "dg_rpg_tab" xsize 320 selected mem_row["pinned"] sensitive (mem_row["pinned"] or not memory_full) action Return(("pin",(selected_actor,mem_row["uid"],not mem_row["pinned"])))
+                    text dg_literal(mem_row["intention"]) style "dg_rpg_body" size 24
+                    text dg_literal(mem_row["narrated_scene"] or mem_row["confirmed_result"]) style "dg_rpg_hint"
+                    add Solid("#355160") xsize 1200 ysize 2
+                if len(memory_rows)>dg_mem_count:
+                    textbutton u"Ещё разговоры" style "dg_rpg_tab" xsize 420 action SetScreenVariable("dg_mem_count",dg_mem_count+8)
+            elif tab == "cast":
                 text u"Характеры персонажей" style "dg_rpg_heading"
                 text u"Карточки хранятся в сохранении смены. Если включить отправку, ChatGPT получит описание собеседника. Для групповой сцены без выбранного собеседника могут уйти карточки всех присутствующих." style "dg_rpg_hint"
                 textbutton (u"Применять в ChatGPT  ·  да" if dg_next.enabled(ns) else u"Применять в ChatGPT  ·  нет") style "dg_rpg_button" selected dg_next.enabled(ns) action Return(("toggle",None))
@@ -4457,7 +4529,7 @@ screen dg_next_board(tab, actor=None):
                 if personal and dg_adult.validate_action(ns,u" ".join(personal.values()),selected_actor):
                     text u"Эта карточка не отправляется из-за ограничений текущего режима." style "dg_rpg_hint" color "#f5bc98"
                 if selected_actor in dg_next.PEERS:
-                    text u"Частота предложений совместных дел · действует локально" style "dg_rpg_hint"
+                    text u"Совместные дела и инициатива в беседах · действует локально" style "dg_rpg_hint"
                     hbox:
                         spacing 14
                         for freq_id, freq_text in dg_next.FREQUENCIES:
@@ -4707,12 +4779,20 @@ label dg_next_board_label:
             "Отмена":
                 pass
         jump dg_next_board_label
+    if dg_nb_cmd in ("pin","dismiss"):
+        $ dg_nb_ok = dg_next_change(dg_nb_cmd,dg_nb_val)
+        if dg_nb_cmd=="dismiss":
+            jump dg_rpg_loop
+        jump dg_next_board_label
     if dg_nb_cmd == "episode":
         $ dg_nb_ok = dg_next_change("episode",dg_nb_val)
         if dg_nb_ok:
             call dg_rpg_vn_scene(dg_next_result["text"],False,dg_next_result["who"],"next:"+dg_hybrid.fingerprint(dg_rpg_state)) from dg_return_next_episode
             if _return!="shown" or dg_rpg_pending_turn is not None:
                 jump dg_rpg_loop
+            if dg_next_result.get("reply") and persistent.dg_auto_narrate is not False and dg_runtime.app.client.authenticated():
+                $ dg_rpg_cmd,dg_rpg_value = "hybrid_npc",dg_next_result["who"]
+                jump dg_rpg_dispatch
         jump dg_next_resume
     if dg_nb_cmd in ("toggle","wait","relocate","frequency"):
         $ dg_nb_ok = dg_next_change(dg_nb_cmd,dg_nb_val)
@@ -4730,7 +4810,7 @@ label dg_next_board_label:
         if _return == "shown":
             jump dg_rpg_card_table_label
         jump dg_rpg_loop
-    if dg_nb_cmd in ("camp","camp_do","map","hybrid_npc"):
+    if dg_nb_cmd in ("camp","camp_do","map","hybrid_npc","deeds"):
         $ dg_rpg_cmd,dg_rpg_value = dg_nb_cmd,dg_nb_val
         jump dg_rpg_dispatch
     jump dg_rpg_loop

@@ -23,7 +23,7 @@ def main():
     parser.add_argument("--vanilla", type=Path, help="Vanilla game directory containing archive.rpa, for the scene preview")
     parser.add_argument("--screen", choices=("luggage", "hub", "controls", "setup", "input", "review", "map", "places", "cabins", "journal", "picker", "scene", "staging", "cg", "agendas", "cg-check", "intent-review", "housing", "emotions", "visit", "projects", "relationship", "history", "hidden", "inventory", "project-review", "editor", "party", "error", "dialogue", "dialogue-choice", "waiting", "arrival", "camp-day", "context", "flow", "calendar", "injury", "disco", "native-save", "card-table", "investigation", "branches"))
     # Additional production screens are accepted below by extending the existing action.
-    parser._option_string_actions['--screen'].choices += ('deeds','commitments','stock-catalog','crew','pacing','shift-trash','shift-confirm','shift-purge','shift-flow','menu-audio','hybrid-flow','music-entry','next-day','next-team','next-case','next-story','next-cast','next-setup','next-edit','next-map','next-people')
+    parser._option_string_actions['--screen'].choices += ('deeds','commitments','stock-catalog','crew','pacing','shift-trash','shift-confirm','shift-purge','shift-flow','menu-audio','hybrid-flow','music-entry','next-day','next-team','next-memory','next-case','next-story','next-cast','next-setup','next-edit','next-map','next-people')
     parser.add_argument("--place", default="cabins", help="Actual RPG location for the preview")
     parser.add_argument("--slot", type=int, choices=range(4), default=0, help="0 morning, 1 day, 2 evening, 3 night")
     parser.add_argument("--source", default="vanilla", choices=("vanilla", "bkrr:mi", "7dl:mi_7dl", "7dl:mi_dj", "7dl:mi_cl"))
@@ -810,6 +810,11 @@ init 1100 python:
             if section=='case':
                 state['place']='radio'
                 dg_next.writable(state)['evidence']=[0,1,2]
+            if section=='memory':
+                import dg_memory, dg_reunion
+                state['place']=dg_rpg.where_is(state,'el')
+                dg_memory.record(state,'test-memory',u'Соберём выставку?',u'Идея обсуждена.',u'Нужно выбрать тему.', 'el', origin=dict(state,day=3),private=True)
+                dg_reunion.pin(state,'el',dg_reunion.history(state,'el')[0]['uid'],True)
             if section=='cast':
                 dg_next.edit(state,'el','voice',u'Неспешная речь. Сначала уточняет детали.')
             if section=='story':

@@ -102,9 +102,16 @@ def _neutral_talk(state, action, who):
     dg_rpg._journal(state, u"Свободная беседа с %s: %s" % (dg_rpg.NPC_NAMES[who], action[:115]))
     dg_rpg._check_quests(state)
     __import__("dg_camp").record_contact(state,who,trust=gain>=0)
+    clock=state.get('dialogue_clock',{})
+    private=clock.get('who')==who and clock.get('private') is True
     __import__("dg_conversation").consume(state, who)
-    return {"status":"done","text":text,"who":who,"kind":"custom_npc",
+    result={"status":"done","text":text,"who":who,"kind":"custom_npc",
             "affinity_gain":gain}
+    if private:
+        result['private']=True
+        if 'dialogue_clock' in state:
+            state['dialogue_clock']['private']=True
+    return result
 
 def _neutral_free_action(state, action, mode):
     """A freeform action that isn't one of the recognised skill commands.
