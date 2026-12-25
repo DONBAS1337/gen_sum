@@ -1,0 +1,245 @@
+# -*- coding: utf-8 -*-
+import ast
+import concurrent.futures
+import hashlib
+import importlib.util
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import textwrap
+from types import SimpleNamespace
+import unittest
+from unittest.mock import Mock,patch
+
+ROOT=Path(__file__).resolve().parents[1]
+BRIDGE=ROOT/'ses_bridge'
+sys.path.insert(0,str(ROOT/'don_gen'))
+
+def module(name):
+    spec=importlib.util.spec_from_file_location('test_dgsc_'+name,BRIDGE/(name+'.py'))
+    loaded=importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(loaded)
+    return loaded
+
+worker=module('worker')
+link=module('dg_ses_link')
+installer=module('install')
+
+def payload():
+    return dict(model='old-provider',temperature=.92,thinking={'type':'disabled'},
+                response_format={'type':'json_object'},max_tokens=3000,
+                messages=[dict(role='system',content='Соблюдай схему сцены'),
+                          dict(role='user',content='Первая реплика'),
+                          dict(role='assistant',content='Прошлый ответ'),
+                          dict(role='user',content='Продолжим работу?')])
+
+SCENE=json.dumps(dict(messages=[dict(type='event',text='Дело сдвинулось.')],
+                      world_update=dict(relation_delta=0)),ensure_ascii=False)
+
+class BridgeTests(unittest.TestCase):
+    def setUp(self):
+        folder=tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.tmp=Path(folder.name)
+        self.game=self.tmp/'steamapps/common/Test/game'
+        self.game.mkdir(parents=True)
+        self.client=Mock(effective_model='test-model')
+        self.client.authenticated.return_value=True
+        self.client.generate.return_value=SCENE
+        self.store=SimpleNamespace(_ai_day_num=lambda:3,persistent=SimpleNamespace(),
+                                   mods={},_ai_set_bg=Mock(),_AI_MOD_VERSION='v28',_ai_request=Mock())
+        link._store=self.store
+        link.state.update(auth=True,source='off',last='',count=0,failed=0)
+        self.job=dict(op='generate',source='off',payload=payload(),actor='el',day=3)
+
+    def test_roundtrip(self):
+        def simulate(job,_timeout):
+            self.assertEqual(set(job['payload']),{'max_tokens','response_format','messages'})
+            self.assertNotIn('private-candidate',json.dumps(job))
+            self.assertNotIn('old-provider',json.dumps(job))
+            return worker.run(job,self.game,self.tmp,self.client)
+        with patch.object(link,'_invoke',side_effect=simulate):
+            raw,err=link.portal(json.dumps(payload()).encode('utf-8'),candidate='private-candidate')
+        self.assertIsNone(err)
+        choice=json.loads(raw)['choices'][0]
+        self.assertEqual(choice['message']['content'],SCENE)
+        self.assertEqual(choice['finish_reason'],'stop')
+        rules,prompt=self.client.generate.call_args.args
+        self.assertIn('Соблюдай схему',rules)
+        self.assertEqual(json.loads(prompt)['messages'],payload()['messages'][1:])
+
+    def test_text_background(self):
+        self.job['payload'].pop('response_format')
+        self.job['actor']=None
+        self.job['source']='bkrr'
+        self.client.generate.return_value='Текст без JSON'
+        self.assertEqual(worker.run(self.job,self.game,self.tmp,self.client)['content'],'Текст без JSON')
+        self.assertNotIn('voice_samples',self.client.generate.call_args.args[1])
+
+    def test_synthetic_live_check_uses_no_world_data(self):
+        self.store._ai_decode_dialogue_response=Mock(return_value=dict(ok=True))
+        self.store._ai_day_num=Mock(side_effect=AssertionError())
+        link.state['source']='bkrr'
+        with patch.object(link,'_invoke',return_value=dict(ok=True,content=SCENE)) as invoke:
+            self.assertIn('пройдена',link.control('probe'))
+            job=invoke.call_args.args[0]
+            self.assertIsNone(job['actor'])
+            self.assertEqual(job['source'],'off')
+            self.assertEqual(len(job['payload']['messages']),1)
+            self.store._ai_decode_dialogue_response.assert_called_once_with(SCENE,'stop',require_complete=True)
+            self.store._ai_decode_dialogue_response.return_value=dict(ok=False)
+            self.assertEqual(link.control('probe'),link.ERRORS['format'])
+
+    def test_bad_json_rejected_and_fences_trimmed(self):
+        for text in ['','{','[1]','false']:
+            self.client.generate.return_value=text
+            with self.assertRaises(ValueError):
+                worker.run(self.job,self.game,self.tmp,self.client)
+        self.client.generate.return_value='```json\n'+SCENE+'\n```'
+        self.assertEqual(worker.run(self.job,self.game,self.tmp,self.client)['content'],SCENE)
+        for msg in [[{'role':'tool','content':'go'}],[],[{'role':'user','content':[]}]]:
+            with self.assertRaises(ValueError):
+                worker.request_parts(dict(messages=msg))
+
+    def test_real_bkrr_source_filter(self):
+        root=self.tmp/'bkrr-root'
+        days=root/'bkrr/days'
+        days.mkdir(parents=True)
+        (root/'bkrr/bkrr.rpy').touch()
+        (days/'bkrr_day1.rpy').write_text('label example:\n    el "Вчера у нас на столе лежал чертёж."\n    dv "Это совсем другой участник."\n',encoding='utf-8')
+        (days/'bkrr_day9.rpy').write_text('label example:\n    el "Эти дни ещё не наступили."\n',encoding='utf-8')
+        with patch.dict(os.environ,DON_GEN_BKRR_ROOT=str(root)):
+            self.job['source']='bkrr'
+            out=worker.run(self.job,self.game,self.tmp,self.client)
+            data=json.loads(self.client.generate.call_args.args[1])
+            self.assertEqual(out['samples'],1)
+            self.assertEqual(data['voice_samples']['examples'],['Вчера у нас на столе лежал чертёж.'])
+            self.assertNotIn(str(root),str(data))
+            self.job['source']='off'
+            self.assertEqual(worker.run(self.job,self.game,self.tmp,self.client)['samples'],0)
+
+    def test_real_7dl_route_and_day(self):
+        root=self.tmp/'seven'
+        (root/'scenario_alt/Pics').mkdir(parents=True)
+        for route in ['mi_7dl','mi_dj','mi_cl']:
+            (root/('text_'+route+'.rpy')).write_text(
+                'label sdl_day1_'+route+'_start:\n    el "Сегодня у нас новая задача '+route+'."\n'
+                '    dv "Никому не видимый пример."\n'
+                'label sdl_day6_'+route+'_start:\n    el "Далёкое будущее смены."\n',encoding='utf-8')
+        with patch.dict(os.environ,DON_GEN_7DL_ROOT=str(root)):
+            for route in ['mi_7dl','mi_dj','mi_cl']:
+                self.job['source']=route
+                result=worker.run(self.job,self.game,self.tmp,self.client)
+                self.assertEqual(result['samples'],1)
+                data=json.loads(self.client.generate.call_args.args[1])
+                self.assertEqual(data['voice_samples']['examples'],['Сегодня у нас новая задача '+route+'.'])
+
+    def test_local_backgrounds_and_fallback(self):
+        seven=self.tmp/'seven'
+        bkrr=self.tmp/'bk'
+        for rel in ['bg/bg_ext_square_day.jpg','CE/bg/ext_square_day.png','bg/ext_square_day.rpy']:
+            path=seven/'scenario_alt/Pics'/rel
+            path.parent.mkdir(parents=True,exist_ok=True)
+            path.touch()
+        music=bkrr/'bkrr/images/bg/ext_music_club_verandah_day.jpg'
+        music.parent.mkdir(parents=True)
+        music.touch()
+        art=worker.backgrounds(str(seven),str(bkrr))
+        self.assertEqual(len(art['seven']),1)
+        self.assertTrue(art['seven']['bg ext_square_day'].endswith('/CE/bg/ext_square_day.png'))
+        self.assertEqual(art['bkrr']['bg ext_musclub_day'],music.as_posix())
+        self.store.renpy=Mock()
+        self.store.im=Mock()
+        self.store._ai_locations=lambda:[]
+        link._scene=Mock()
+        link.state['art']=art
+        link.choose_visual('bkrr')
+        link.set_scene('bg ext_musclub_day')
+        self.store.renpy.show.assert_called_once()
+        self.assertFalse(link._scene.called)
+        music.unlink()
+        link.set_scene('bg ext_musclub_day')
+        link._scene.assert_called_once_with('bg ext_musclub_day')
+        link.choose_visual('off')
+        self.assertEqual(self.store.persistent.dg_ses_visual,'off')
+
+    def test_hooks_and_offline(self):
+        config=SimpleNamespace(gamedir=str(self.game),label_overrides={})
+        original=Mock()
+        self.store._ai_portal_post=original
+        self.store._ai_request=lambda char:link.portal(json.dumps(payload()))
+        with patch.object(link,'_read',side_effect=[{},{'python':sys.executable}]),patch.object(link,'_invoke',return_value=dict(ok=True,auth=False)) as invoke:
+            link.install(self.store,config)
+            self.assertEqual(config.label_overrides['ai_key_settings'],'dgsc_account')
+            self.assertEqual(json.loads(self.store._ai_request('el')[0])['error']['code'],'upstream_unavailable')
+            self.assertEqual(invoke.call_count,1)
+            for attr in ('_chat_request','_ChatStream','_AiPlayerChat','_ai_save_api_key','_ai_paste_key'):
+                with self.assertRaises(RuntimeError):
+                    getattr(self.store,attr)()
+            self.assertFalse(original.called)
+            link.state['auth']=True
+            invoke.side_effect=RuntimeError('sensitive-exception')
+            raw,err=self.store._ai_request('el')
+            self.assertEqual(json.loads(raw)['error']['code'],'upstream_unavailable')
+            self.assertNotIn('sensitive-exception',raw)
+            self.assertFalse(original.called)
+
+    def test_background_and_speakers_isolated(self):
+        link.state['source']='bkrr'
+        def original(actor):
+            self.assertEqual(link.TLS.actor,actor)
+            if actor=='bad':
+                raise ValueError()
+            return link.portal(json.dumps(payload()))
+        link._request=original
+        def invoke(job,timeout):
+            return dict(ok=True,content=job['actor'] or 'background')
+        with patch.object(link,'_invoke',side_effect=invoke):
+            with concurrent.futures.ThreadPoolExecutor(4) as pool:
+                results=list(pool.map(link.request,['el','dv','sl','sh']*3))
+            self.assertEqual([json.loads(r[0])['choices'][0]['message']['content'] for r in results],['el','dv','sl','sh']*3)
+            with self.assertRaises(ValueError):
+                link.request('bad')
+            self.assertIsNone(link.TLS.actor)
+            self.assertIn('background',link.portal(json.dumps(payload()))[0])
+
+    def test_install_reinstall_remove_and_worker(self):
+        manifest=json.loads((BRIDGE/'v28.json').read_text(encoding='utf-8'))
+        with self.assertRaises(ValueError):
+            installer.apply(self.game)
+        data=b'fixture'
+        with (self.game/'ses-assets.rpa').open('wb') as f:
+            f.truncate(226000493)
+        for path in manifest:
+            script=self.game/path
+            script.parent.mkdir(parents=True,exist_ok=True)
+            script.write_bytes(data)
+        with self.assertRaises(ValueError):
+            installer.apply(self.game)
+        dest=self.game/'mods'/installer.NAME
+        self.assertFalse(dest.exists())
+        with patch.object(installer.hashlib,'sha256',side_effect=[Mock(hexdigest=lambda d=d:d) for d in manifest.values()]*2):
+            installer.apply(self.game.parent)
+            installer.apply(self.game)
+        self.assertTrue((dest/'connector.rpy').exists())
+        self.assertTrue(all((self.game/k).read_bytes()==data for k in manifest))
+        self.assertFalse((self.game/'ai_api_key.txt').exists())
+        with patch.object(link,'_python',sys.executable),patch.object(link,'ROOT',str(dest)),patch.dict(os.environ,LOCALAPPDATA=str(self.tmp)):
+            self.assertFalse(link._invoke({'op':'status'},15)['auth'])
+            self.assertEqual(link._invoke(self.job,15)['error'],'login')
+        installer.apply(self.game,'remove')
+        self.assertFalse(dest.exists())
+        self.assertTrue((self.game/'ses-assets.rpa').is_file())
+
+    def test_renpy_script_init(self):
+        src=(BRIDGE/'connector.rpy.in').read_text(encoding='utf-8')
+        init=textwrap.dedent(src.split('init 1500 python:\n')[1].split('\nscreen ')[0])
+        ast.parse(init)
+        self.assertIn('label dgsc_account:',src)
+        self.assertNotIn('ai_api_key.txt',src)
+
+if __name__=='__main__':
+    unittest.main()

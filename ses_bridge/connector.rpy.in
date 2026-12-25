@@ -1,0 +1,75 @@
+# -*- coding: utf-8 -*-
+init 1500 python:
+    import os as _dgsc_os
+    import sys as _dgsc_sys
+    _dgsc_dir = _dgsc_os.path.join(config.gamedir, "mods", "dg_ses_connector")
+    _dgsc_sys.path.insert(0, _dgsc_dir)
+    try:
+        import dg_ses_link
+    finally:
+        _dgsc_sys.path.pop(0)
+    dg_ses_link.install(renpy.store, config)
+
+screen dgsc_settings(note):
+    modal True
+    zorder 250
+    key "K_ESCAPE" action Return("done")
+    key "rollback" action NullAction()
+    $ dgsc = dg_ses_link.state
+    add Solid("#081820ef")
+    frame:
+        background Solid("#14313b")
+        align (.5,.5) xsize 1320 ysize 950 padding (54,36)
+        vbox:
+            spacing 15 xsize 1212
+            text u"SES   /   ChatGPT" size 48 color "#fff0c8"
+            text (u"Вход сохранён  ·  "+(dgsc["model"] or u"модель выбирается автоматически") if dgsc["auth"] else u"Войди в ChatGPT через браузер") size 29 color "#97eee1"
+            text u"Игровые реплики, состояние мира и фоновые задания отправляются в ChatGPT. Сетевой чат игроков отключён. Ключ SES здесь не нужен." size 25 color "#e3eced"
+            hbox:
+                spacing 16
+                textbutton u"Войти в ChatGPT" style "dgsc_button" action Return("login")
+                textbutton u"Проверить модели" style "dgsc_button" sensitive dgsc["auth"] action Return("check")
+                textbutton u"Тест сцены" style "dgsc_button" sensitive dgsc["auth"] action Return("probe")
+                textbutton u"Выйти" style "dgsc_button" sensitive dgsc["auth"] action Return("logout")
+            text u"«Тест сцены» расходует лимит на один короткий запрос без данных смены." size 22 color "#92cfce"
+            text u"Манера речи" size 36 color "#fff0c8"
+            text u"По желанию к диалогам добавляются до двух коротких примеров из выбранного мода. Они будут отправлены в ChatGPT. Выбор сохраняется для всех смен SES." size 24 color "#e3eced"
+            hbox:
+                spacing 10
+                for dgsc_key in ("off","bkrr","mi_7dl","mi_dj","mi_cl"):
+                    textbutton dg_ses_link.SOURCE_NAMES[dgsc_key] style "dgsc_button" text_size 23 selected (dgsc_key==dgsc["source"]) sensitive (dgsc_key=="off" or (dgsc["bkrr"] if dgsc_key=="bkrr" else dgsc["seven"])) action Return(dgsc_key)
+            text ((u"7ДЛ найден" if dgsc["seven"] else u"7ДЛ не найден")+u"   ·   "+(u"БКРР найден" if dgsc["bkrr"] else u"БКРР не найден")) size 22 color "#92cfce"
+            hbox:
+                spacing 12
+                text u"Фоны" size 29 color "#fff0c8" yalign .5
+                textbutton u"SES" style "dgsc_button" text_size 23 selected (dgsc["visual"]=="off") action Return("bg_off")
+                textbutton u"7ДЛ" style "dgsc_button" text_size 23 selected (dgsc["visual"]=="seven") sensitive (dgsc["art"].get("seven",{})!={}) action Return("bg_seven")
+                textbutton u"БКРР" style "dgsc_button" text_size 23 selected (dgsc["visual"]=="bkrr") sensitive (dgsc["art"].get("bkrr",{})!={}) action Return("bg_bkrr")
+            text (u"Успешных ответов %d   ·   ошибок %d" % (dgsc["count"],dgsc["failed"])) size 22 color "#92cfce"
+            text (note or dgsc["last"]) size 23 color "#ffd598"
+    textbutton u"Вернуться" style "dgsc_button" xpos 355 ypos 908 action Return("done")
+
+style dgsc_button is button:
+    background Solid("#245360")
+    hover_background Solid("#317782")
+    selected_background Solid("#286e64")
+    insensitive_background Solid("#193743")
+    padding (21,14)
+style dgsc_button_text is text:
+    color "#fff9ec"
+    insensitive_color "#879caa"
+    size 26
+
+label dgsc_account:
+    $ dgsc_note = u""
+    while True:
+        call screen dgsc_settings(dgsc_note)
+        $ dgsc_action = _return
+        if dgsc_action in ("login","check","logout","probe"):
+            $ dgsc_note = _ai_run_bg(dg_ses_link.control,dgsc_action) or u"Проверь подключение."
+        elif dgsc_action in ("bg_off","bg_seven","bg_bkrr"):
+            $ dgsc_note = dg_ses_link.choose_visual(dgsc_action[3:])
+        elif dgsc_action in ("off","bkrr","mi_7dl","mi_dj","mi_cl"):
+            $ dgsc_note = dg_ses_link.choose(dgsc_action)
+        else:
+            return
