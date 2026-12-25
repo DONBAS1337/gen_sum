@@ -68,3 +68,39 @@ def regions():
 def center(rect):
     x, y, width, height = rect
     return x + width // 2, y + height // 2
+
+
+def people_by_location(state, query=u"", known_only=False):
+    """Read-only overview using the same location rules as the existing map.
+
+    Do not reveal private goals/appointments or predict future movements.
+    A snapshot protects the save from lazy initialization in location helpers.
+    """
+    import copy
+    import dg_rpg
+
+    if state.get("finished"):
+        return []
+    snapshot = copy.deepcopy(state)
+    known = set(snapshot.get("met", []))
+    needle = query.strip().lower()
+    groups = {}
+    for who, name in dg_rpg.NPC_NAMES.items():
+        if known_only and who not in known:
+            continue
+        place = dg_rpg.where_is(snapshot, who)
+        if place not in dg_rpg.PLACE_NAMES:
+            continue
+        title = dg_rpg.PLACE_NAMES[place]
+        if needle and needle not in name.lower() and needle not in title.lower():
+            continue
+        groups.setdefault(place, []).append((who, name))
+    result = []
+    for place, people in groups.items():
+        result.append({
+            "place": place,
+            "title": dg_rpg.PLACE_NAMES[place],
+            "people": sorted(people, key=lambda pair: pair[1].lower()),
+        })
+    return sorted(result, key=lambda row: (
+        row["place"] != snapshot["place"], row["title"].lower(), row["place"]))

@@ -1492,6 +1492,7 @@ screen dg_rpg_map:
         vbox:
             spacing 8
             text dg_rpg.camp_time(dg_rpg_state) style "dg_rpg_body" size 25
+            textbutton u"Кто где" style "dg_camp_nav" action Return(("people", None))
             if dg_rpg_state.get("housing"):
                 textbutton (u"Мой домик №%d" % int(dg_rpg_state["housing"]["cabin"].split("_")[1])) style "dg_camp_nav" action Return(("go",dg_rpg_state["housing"]["cabin"]))
     hbox:
@@ -1510,6 +1511,52 @@ screen dg_rpg_map:
                 if dg_world.event_at(dg_rpg_state, dg_map_hover) or dg_social.incident_at(dg_rpg_state, dg_map_hover):
                     text u"Здесь происходит событие" style "dg_rpg_hint" color "#ffe0a2"
     key "K_ESCAPE" action Return(("close", None))
+
+# Read-only camp navigator. Uses the simulation's actual positions, including
+# locations not drawn on the classic map.
+screen dg_rpg_people:
+    modal True
+    key "rollback" action NullAction()
+    key "rollforward" action NullAction()
+    default people_query = u""
+    default people_known = False
+    $ people_rows = dg_map.people_by_location(dg_rpg_state, people_query, people_known)
+    add Solid("#0b2029")
+    text u"Кто где" style "dg_rpg_heading" xpos 80 ypos 54
+    text dg_rpg.camp_time(dg_rpg_state) style "dg_rpg_hint" xpos 80 ypos 116
+    frame:
+        background Solid("#193840") xpos 80 ypos 174 xsize 1150 ysize 84 padding (20, 16)
+        input:
+            copypaste True
+            value ScreenVariableInputValue("people_query") style "dg_rpg_edit_input"
+            length 80 xmaximum 1100 default_focus True
+    textbutton (u"Только знакомые" if people_known else u"Все персонажи") style "dg_rpg_tab" xpos 1250 ypos 174 xsize 590 ysize 84 action SetScreenVariable("people_known", not people_known)
+    text u"Поиск по имени или месту" style "dg_rpg_hint" xpos 80 ypos 266
+    viewport:
+        viewport_xfill True
+        vscrollbar_xsize 16
+        vscrollbar_base_bar Solid("#0b2029")
+        vscrollbar_thumb Solid("#6d918e")
+        vscrollbar_unscrollable "hide"
+        side_spacing 12
+        xpos 80 ypos 316 xsize 1760 ysize 590 mousewheel True draggable True scrollbars "vertical"
+        vbox:
+            xsize 1710 spacing 12
+            if not people_rows:
+                text u"Никого не найдено." style "dg_rpg_body"
+            for row in people_rows:
+                frame:
+                    xfill True padding (20, 14)
+                    background Solid("#1d3848")
+                    hbox:
+                        spacing 24
+                        vbox:
+                            xsize 1260 spacing 6
+                            text (row["title"] + (u" · ты здесь" if row["place"] == dg_rpg_state["place"] else u"")) style "dg_rpg_body" color "#ffe0a2"
+                            text (u", ".join(name for who, name in row["people"])) style "dg_rpg_body" size 25 xmaximum 1240
+                        textbutton u"Перейти" style "dg_rpg_tab" xsize 330 yalign .5 sensitive (not dg_rpg_state["finished"] and row["place"] != dg_rpg_state["place"]) action Return(("go", row["place"]))
+    textbutton u"Назад на карту" style "dg_rpg_tab" xpos 80 ypos 944 action Return(("map", None))
+    key "K_ESCAPE" action Return(("map", None))
 
 screen dg_rpg_places:
     modal True
@@ -3280,9 +3327,11 @@ label dg_rpg_dispatch:
         jump dg_rpg_loop
     if dg_rpg_cmd == "map":
         $ dg_map_result = ("map", None)
-        while dg_map_result and dg_map_result[0] in ("map", "places", "cabins"):
+        while isinstance(dg_map_result, tuple) and len(dg_map_result) == 2 and dg_map_result[0] in ("map", "places", "cabins", "people"):
             if dg_map_result[0] == "places":
                 call screen dg_rpg_places
+            elif dg_map_result[0] == "people":
+                call screen dg_rpg_people
             elif dg_map_result[0] == "cabins":
                 call screen dg_rpg_cabins(dg_map_result[1])
             else:
