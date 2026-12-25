@@ -81,6 +81,13 @@ def generate(client,instructions,prompt,present,model=None,effort=None,fast_mode
         try:
             if not isinstance(text,(str,type(u''))) or len(text)>12000 or not 100<=len(dg_stage.readable(text))<=12000:raise ValueError('Invalid scene length')
             dg_stage.validate_speakers(text,present)
+            direct = context.get("direct_speaker")
+            if direct:
+                turns = dg_stage.parse(text,present)
+                if direct not in present or not any(t["who"]==direct for t in turns):
+                    raise ValueError(u"Нет реплики выбранного собеседника.")
+                if any(t["who"]=="hero" for t in turns):
+                    raise ValueError(u"Не добавляй реплику за игрока.")
         except ValueError as exc: errors=[{'code':'format','text':type(u'')(exc)[:600]}]
         if not errors and __import__('dg_presentation').repeats_scene(text,context.get('previous_scene_texts',context.get('scene_identity',{}).get('previous_scene_texts',[]))):
             errors=[{'code':'continuity','text':u'Черновик повторяет уже показанную сцену. Продолжи с последней реплики, без повторного вступления и прежних действий.'}]

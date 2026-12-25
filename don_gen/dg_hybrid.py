@@ -92,7 +92,7 @@ def _neutral_talk(state, action, who):
         state["met"].append(who)
     day_key='%d:%s'%(state['day'],who)
     state['dialogue_counts'][day_key]=state['dialogue_counts'].get(day_key,0)+1
-    text = u"Ты обращаешься к %s: «%s». Собеседник внимательно слушает; подробнее разговор раскроется, если заказать AI-сцену." % (
+    text = u"Ты обращаешься к %s: «%s». Собеседник услышал реплику." % (
         dg_rpg.NPC_NAMES[who], action)
     state.setdefault("dialogue_history", []).append({
         "day":state["day"],"slot":state["slot"],"who":who,
@@ -452,7 +452,15 @@ def build_request(state, plan):
         raise ValueError("Only accepted local action plans may reach the narrator")
     result = plan["result"]
     narrator_policy = dg_adult.scene_policy(state, plan.get("who") or result.get("who") or result.get("npc") or result.get("target"))
-    return INSTRUCTIONS + u" " + narrator_policy + u" " + dg_stage.FORMATTING, json.dumps(locked_context(state,plan),ensure_ascii=False,
+    instructions = INSTRUCTIONS
+    context = locked_context(state,plan)
+    if plan.get("direct_reply") and result.get("kind")=="custom_npc":
+        context["direct_speaker"] = plan["who"]
+        instructions = instructions.replace(u"160–350 слов",u"35–95 слов")
+        instructions += (u" Это прямая беседа. Начни с конкретной реакции выбранного собеседника. "
+                         u"Дай ему собственную реплику с меткой [%s]. Не говори за игрока. "
+                         u"Не пересказывай его сообщение, не добавляй меню и не заканчивай каждый ответ вопросом." % plan['who'])
+    return instructions + u" " + narrator_policy + u" " + dg_stage.FORMATTING, json.dumps(context,ensure_ascii=False,
                                     sort_keys=True)
 
 def commit(state, plan, scene_text=None):

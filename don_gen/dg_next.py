@@ -375,3 +375,77 @@ def allowed(text, limit):
         return True
     except (ValueError,TypeError):
         return False
+
+
+def activity_available(state, key):
+    import dg_rpg, dg_risk
+    if state.get('finished') or key not in dg_rpg.ACTIONS:
+        return False
+    return key == 'rest' or (not dg_risk.injured(state) and
+                             state['energy'] >= dg_rpg.ACTIONS[key][1])
+
+
+def activity_result(state, key):
+    """Run the same mechanics as RC1 on the pending state, exactly once."""
+    import dg_rpg
+    _check(activity_available(state, key))
+    title = dg_rpg.ACTIONS[key][0]
+    place = dg_rpg.PLACE_NAMES[state['place']]
+    old_energy = state['energy']
+    old_stats = dict(state['stats'])
+    was_known = state.get('mystery', {}).get('yulia_discovered')
+    dg_rpg.activity(state, key)
+    results = [u'%s — %s.' % (title, place),
+               u'Силы %d → %d.' % (old_energy,state['energy'])]
+    for stat, label in STATS:
+        change = state['stats'][stat] - old_stats[stat]
+        if change:
+            results.append(u'%s %+d.' % (label,change))
+    if not was_known and state.get('mystery', {}).get('yulia_discovered'):
+        results.append(u'На тропе состоялось первое знакомство.')
+    return dict(title=title, who=None, text=u' '.join(results))
+
+
+def quick_reply(state, plan):
+    """Fast path for plain speech explicitly sent by the player."""
+    import dg_intent, dg_rpg
+    if not isinstance(plan,dict) or plan.get('status')!='ready' or plan.get('mode')!='npc':
+        return False
+    who=plan.get('who')
+    result=plan.get('result') or {}
+    return bool(who and who in state.get('met',[]) and not state.get('finished')
+                and plan.get('topic') is None and plan.get('interpretation') is None
+                and result.get('kind')=='custom_npc' and result.get('who')==who
+                and not result.get('affinity_gain') and not result.get('deferred')
+                and not dg_intent.needs_ai(plan['action'],'npc')
+                and state['energy']>=6 and dg_clock.enabled(state)
+                and dg_rpg.where_is(copy.deepcopy(state),who)==state['place']
+                and not any(item.startswith(u'Договорённость:') for item in plan['effects'])
+                and dg_clock.minute(state)+__import__('dg_pacing').dialogue_minutes(state)<dg_clock.BOUNDARIES[state['slot']])
+
+
+def can_continue(state, who):
+    import dg_rpg, dg_visits
+    if state['finished'] or state['energy'] < 6 or not who:
+        return False
+    visit=dg_visits.current(state)
+    return (not visit or visit['seen']) and dg_rpg.where_is(copy.deepcopy(state),who)==state['place']
+
+
+def last_line(state, who):
+    """Only show the most recent exchange with this speaker in this conversation."""
+    import dg_stage
+    if not who or state.get('dialogue_clock',{}).get('who')!=who:
+        return u''
+    history=state.get('hybrid_history',[])
+    if not history:
+        return u''
+    entry=history[-1]
+    if (entry.get('who')!=who or entry.get('mode')!='npc' or entry.get('day')!=state['day']
+            or entry.get('place')!=state['place'] or not entry.get('scene')):
+        return u''
+    for turn in reversed(dg_stage.parse(entry['scene'],[who],who)):
+        if turn['who']==who:
+            line=u' '.join(turn['text'].split())
+            return line if len(line)<=100 else u'…'+line[-99:]
+    return u''

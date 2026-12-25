@@ -338,10 +338,13 @@ init 1001 python:
     def dg_next_change(action, arg=None):
         try:
             candidate = dg_rpg.load(dg_rpg_root(), dg_rpg_state["id"])
-            if action == "episode":
+            if action in ("episode","activity"):
                 pending = dg_turn.begin(candidate)
                 context = dg_stage.freeze(candidate)
-                result = dg_next.outcome(pending["state"], arg)
+                if action == "activity":
+                    result = dg_next.activity_result(pending["state"], arg)
+                else:
+                    result = dg_next.outcome(pending["state"], arg)
                 dg_rpg.validate(pending["state"])
                 pending.update(who=result["who"], intention=result["title"], result=result["text"], next_scene=True)
                 store.dg_rpg_scene_context = context
@@ -2096,11 +2099,13 @@ screen dg_rpg_controls(initial_tab="story"):
                         textbutton u"Написать своё действие" style "dg_note_main" action Return(("hybrid", None)) sensitive dg_rpg_state["energy"] >= 4
                         textbutton u"Поручения и исследования" style "dg_note_button" action Return(("contracts", None))
                         textbutton u"Неожиданная встреча · 4 энергии" style "dg_note_button" action Return(("surprise", None)) sensitive dg_rpg_state["energy"] >= 4
-                        text u"Занятия · каждое переводит время на следующий период" style "dg_note_hint"
-                        textbutton u"Осмотреться · 12 энергии" style "dg_note_button" action Return(("activity", "explore")) sensitive dg_rpg_state["energy"] >= 12
-                        textbutton u"Помочь лагерю · 17 энергии" style "dg_note_button" action Return(("activity", "help")) sensitive dg_rpg_state["energy"] >= 17
-                        textbutton u"Заняться делом · 20 энергии" style "dg_note_button" action Return(("activity", "practice")) sensitive dg_rpg_state["energy"] >= 20
-                        textbutton u"Отдохнуть · +35 энергии" style "dg_note_button" action Return(("activity", "rest"))
+                        text (u"Занятия · по 30 минут" if dg_camp.enabled(dg_rpg_state) else u"Занятия · каждое переводит время на следующий период") style "dg_note_hint"
+                        if __import__("dg_risk").injured(dg_rpg_state):
+                            text u"Во время восстановления доступен отдых." style "dg_note_hint"
+                        textbutton u"Осмотреться · 12 энергии" style "dg_note_button" action Return(("activity", "explore")) sensitive dg_next.activity_available(dg_rpg_state,"explore")
+                        textbutton u"Помочь лагерю · 17 энергии" style "dg_note_button" action Return(("activity", "help")) sensitive dg_next.activity_available(dg_rpg_state,"help")
+                        textbutton u"Заняться делом · 20 энергии" style "dg_note_button" action Return(("activity", "practice")) sensitive dg_next.activity_available(dg_rpg_state,"practice")
+                        textbutton u"Отдохнуть · до +35 энергии" style "dg_note_button" action Return(("activity", "rest"))
                     else:
                         text u"Смена окончена. История сохранена в дневнике." style "dg_note_body"
                 else:
@@ -2110,8 +2115,9 @@ screen dg_rpg_controls(initial_tab="story"):
                         text u"Ориентир: БКРР · Мику, музыка и лагерное лето" style "dg_note_body"
                     else:
                         textbutton u"Выбрать настроение БКРР · Мику" style "dg_note_button" action Return(("profile", "bkrr:mi"))
-                    text (u"ИИ подключён" if dg_runtime.app.client.authenticated() else u"Для новых сцен подключи ИИ") style "dg_note_body"
-                    textbutton u"Подключение ИИ" style "dg_note_button" action Return(("connect", None))
+                    text (u"ChatGPT · вход выполнен" if dg_runtime.app.client.authenticated() else u"ChatGPT · требуется вход") style "dg_note_body"
+                    text u"Модель получает игровой контекст и твой текст через подключение к chatgpt.com. Персонажей можно настроить отдельно." style "dg_note_hint" xmaximum 990
+                    textbutton u"Подключение ChatGPT" style "dg_note_button" action Return(("connect", None))
                     textbutton (u"Взрослая AU: включена" if dg_adult.enabled(dg_rpg_state) else u"Взрослая AU: выключена") style "dg_note_button" action Return(("adult", None))
                     textbutton (u"Музыка сцен: вкл" if persistent.dg_rpg_music else u"Музыка сцен: выкл") style "dg_note_button" action [ToggleField(persistent,"dg_rpg_music"),Function(dg_rpg_audio_sync)]
                     textbutton (u"Атмосфера: вкл" if persistent.dg_rpg_ambience else u"Атмосфера: выкл") style "dg_note_button" action [ToggleField(persistent,"dg_rpg_ambience"),Function(dg_rpg_audio_sync)]
@@ -2121,7 +2127,7 @@ screen dg_rpg_controls(initial_tab="story"):
                     if not dg_camp.enabled(dg_rpg_state) and shift_open:
                         textbutton u"Включить распорядок и время в минутах для этой смены" style "dg_note_button" action Return(("camp_enable",None))
                     textbutton u"Настройки изображений" style "dg_note_button" action Return(("artist", None))
-                    textbutton (u"Рассказчик · локальный текст" if persistent.dg_auto_narrate is False else u"Рассказчик · AI") style "dg_note_button" action Return(("narrator", None))
+                    textbutton (u"Рассказчик · локальный текст" if persistent.dg_auto_narrate is False else u"Рассказчик · ChatGPT") style "dg_note_button" action Return(("narrator", None))
                     text u"Длительность реплики" style "dg_note_hint"
                     hbox:
                         spacing 14
@@ -2190,6 +2196,8 @@ screen dg_rpg_hybrid_input(mode, who=None):
     key "rollback" action NullAction()
     key "rollforward" action NullAction()
     default action_text = dg_rpg_action_draft
+    $ dg_chat_option = mode=="npc" and who in dg_rpg_state["met"] and dg_camp.enabled(dg_rpg_state) and persistent.dg_auto_narrate is not False and dg_runtime.app.client.authenticated()
+    $ dg_recent_line = dg_next.last_line(dg_rpg_state,who) if mode=="npc" else u""
     add dg_rpg_bg()
     add Solid("#07191490")
     frame:
@@ -2201,9 +2209,11 @@ screen dg_rpg_hybrid_input(mode, who=None):
                 spacing 18 xsize 1380
                 text (u"Что ты скажешь?" if mode == "npc" else u"Как ты поступишь?") style "dg_note_heading"
                 if who is not None:
-                    text (u"Собеседник: " + dg_rpg.NPC_NAMES[who]) style "dg_note_body"
+                    text dg_literal(dg_rpg.NPC_NAMES[who] + (u"  ·  "+dg_recent_line if dg_recent_line else u"")) style "dg_note_body" size 23 xmaximum 1340
                 if mode == "free":
                     text u"Опиши, что ты делаешь сейчас. Можно описать несколько связанных шагов. Перед подтверждением игра покажет ближайший шаг и его последствия." style "dg_note_body"
+                elif dg_chat_option:
+                    text (u"Прямая реплика · 6 сил и %d мин. Сложные действия потребуют подтверждения." % __import__("dg_pacing").dialogue_minutes(dg_rpg_state)) style "dg_note_hint"
                 else:
                     text u"Опиши один поступок или реплику. Затем можно проверить ход и продолжить сцену с ИИ." style "dg_note_body"
                 frame:
@@ -2227,7 +2237,9 @@ screen dg_rpg_hybrid_input(mode, who=None):
                 text u"Текст сохранится, если вернуться назад." style "dg_note_hint"
             hbox:
                 ypos 756 spacing 18
-                textbutton u"Продолжить" style "dg_note_main" xsize 430 sensitive bool(action_text.strip()) action [SetVariable("dg_rpg_action_draft", action_text), Return(("submit", action_text.strip()))]
+                if dg_chat_option:
+                    textbutton u"Ответить через ChatGPT" style "dg_note_main" xsize 486 sensitive bool(action_text.strip()) action [SetVariable("dg_rpg_action_draft",action_text),Return(("send",action_text.strip()))]
+                textbutton (u"Проверить ход" if dg_chat_option else u"Продолжить") style "dg_note_main" xsize 430 sensitive bool(action_text.strip()) action [SetVariable("dg_rpg_action_draft", action_text), Return(("submit", action_text.strip()))]
                 textbutton u"Назад" style "dg_note_button" xsize 260 action [SetVariable("dg_rpg_action_draft", action_text), Return(False)]
     key "K_ESCAPE" action [SetVariable("dg_rpg_action_draft", action_text), Return(False)]
 
@@ -2269,7 +2281,7 @@ screen dg_rpg_hybrid_review(plan):
             hbox:
                 ypos 756 spacing 18
                 if plan["status"] == "ready":
-                    textbutton u"Продолжить с ИИ" style "dg_note_main" xsize 430 action Return("ai")
+                    textbutton u"Продолжить с ChatGPT" style "dg_note_main" xsize 430 action Return("ai")
                 textbutton u"Изменить текст" style "dg_note_button" xsize 310 action Return("retry")
                 textbutton u"Отмена" style "dg_note_button" xsize 240 action Return("cancel")
     key "K_ESCAPE" action Return("cancel")
@@ -3116,8 +3128,9 @@ label dg_rpg_narrate(kind, who, identity, source_text, choices=None):
             menu (screen="dg_rpg_choice"):
                 "Повторить запрос сцены":
                     pass
-                "Продолжить с локальным текстом":
-                    $ persistent.dg_auto_narrate = False
+                "Только эту сцену показать локально":
+                    $ dg_rpg_apply("remember_script",(dg_narrative_key,source_text))
+                    return source_text
                 "Вернуться в лагерь":
                     return None
     $ dg_rpg_apply("remember_script",(dg_narrative_key,source_text))
@@ -3442,7 +3455,9 @@ label dg_rpg_dispatch:
     if dg_rpg_cmd == "world":
         jump dg_rpg_world_label
     if dg_rpg_cmd == "activity":
-        $ dg_rpg_apply(dg_rpg_value)
+        $ dg_activity_ok = dg_next_change("activity",dg_rpg_value)
+        if dg_activity_ok:
+            call dg_rpg_vn_scene(dg_next_result["text"],False,None,"next:activity:"+dg_hybrid.fingerprint(dg_rpg_state)) from dg_return_next_activity
         jump dg_rpg_loop
     if dg_rpg_cmd == "surprise":
         $ dg_rpg_focus = dg_rpg_value
@@ -3626,7 +3641,10 @@ label dg_rpg_hybrid_entry:
         $ dg_rpg_action_draft = u""
         $ dg_rpg_action_context = (dg_rpg_hybrid_mode, dg_rpg_hybrid_who, dg_rpg_hybrid_topic)
     call screen dg_rpg_hybrid_input(dg_rpg_hybrid_mode, dg_rpg_hybrid_who)
-    $ dg_rpg_hybrid_submission = _return
+    $ dg_rpg_hybrid_submission = dg_presentation.command(_return,"cancel")
+    $ dg_direct_requested = dg_rpg_hybrid_submission[0]=="send" and dg_rpg_hybrid_mode=="npc"
+    if dg_direct_requested:
+        $ dg_rpg_hybrid_submission = ("submit",dg_rpg_hybrid_submission[1])
     if not isinstance(dg_rpg_hybrid_submission, tuple) or len(dg_rpg_hybrid_submission) != 2 or dg_rpg_hybrid_submission[0] != "submit":
         jump dg_rpg_loop
     $ dg_rpg_hybrid_action_text = dg_rpg_hybrid_submission[1]
@@ -3644,11 +3662,15 @@ label dg_rpg_hybrid_entry:
             jump dg_rpg_hybrid_entry
         $ dg_rpg_interpretation = dg_runtime.app.result
     $ dg_rpg_hybrid_preview(dg_rpg_hybrid_mode, dg_rpg_hybrid_action_text, dg_rpg_hybrid_who, dg_rpg_hybrid_topic, dg_rpg_interpretation)
+    if dg_direct_requested and persistent.dg_auto_narrate is not False and dg_runtime.app.client.authenticated() and dg_next.quick_reply(dg_rpg_state,dg_rpg_hybrid_plan):
+        $ dg_rpg_hybrid_plan["direct_reply"] = True
+        jump dg_rpg_send_checked
     jump dg_rpg_hybrid_review_label
 
 label dg_rpg_hybrid_review_label:
     if not isinstance(dg_rpg_hybrid_plan, dg_rpg.DICT_TYPE):
         jump dg_rpg_hybrid_entry
+    $ dg_rpg_hybrid_plan["direct_reply"] = False
     call screen dg_rpg_hybrid_review(dg_rpg_hybrid_plan)
     if _return == "retry":
         $ dg_rpg_action_draft = dg_rpg_hybrid_plan.get("action", dg_rpg_action_draft)
@@ -3663,7 +3685,11 @@ label dg_rpg_hybrid_review_label:
             $ dg_cg_plan = dg_rpg_cg_for("hybrid", u"Мой поступок", dg_rpg_hybrid_entry["scene"] or dg_rpg_hybrid_entry["result"], dg_cg_who, dg_rpg_hybrid_entry["action"])
             jump dg_rpg_cg_label
         jump dg_rpg_loop
-    if _return == "ai":
+    if _return != "ai":
+        jump dg_rpg_loop
+
+label dg_rpg_send_checked:
+    if isinstance(dg_rpg_hybrid_plan,dg_rpg.DICT_TYPE) and dg_rpg_hybrid_plan.get("status")=="ready":
         if not dg_runtime.app.client.authenticated():
             call dg_connect from dg_return_dg_connect_6
             if not dg_runtime.app.client.authenticated():
@@ -3678,6 +3704,10 @@ label dg_rpg_hybrid_review_label:
             $ dg_rpg_action_draft = u""
             call dg_rpg_vn_text(dg_rpg_hybrid_entry["scene"] or dg_rpg_hybrid_entry["result"],dg_rpg_hybrid_plan.get("who")) from dg_return_hybrid_conversation_text
             if _return=="__interrupted__":
+                jump dg_rpg_loop
+            if dg_rpg_hybrid_plan.get("direct_reply"):
+                if dg_next.can_continue(dg_rpg_state,dg_rpg_hybrid_plan.get("who")):
+                    jump dg_rpg_hybrid_entry
                 jump dg_rpg_loop
             $ dg_continue_conversation=renpy.display_menu([(u"Продолжить беседу своей репликой","continue"),(u"Вернуться к сцене лагеря","back"),(u"Иллюстрация сцены","cg")],screen="dg_rpg_choice")
             if dg_continue_conversation=="continue":
