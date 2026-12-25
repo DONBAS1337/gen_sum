@@ -21,18 +21,23 @@ screen dgsc_settings(note):
         background Solid("#14313b")
         align (.5,.5) xsize 1320 ysize 950 padding (54,36)
         vbox:
-            spacing 15 xsize 1212
-            text u"SES   /   ChatGPT" size 48 color "#fff0c8"
-            text (u"Вход сохранён  ·  "+(dgsc["model"] or u"модель выбирается автоматически") if dgsc["auth"] else u"Войди в ChatGPT через браузер") size 29 color "#97eee1"
+            spacing 10 xsize 1212
+            text u"SES   /   ChatGPT    ·    P2" size 48 color "#fff0c8"
+            text (u"Вход сохранён  ·  "+(dgsc["preferred"] or dgsc["model"] or u"модель выбирается автоматически") if dgsc["auth"] else u"Войди в ChatGPT через браузер") size 29 color "#97eee1"
             text u"Игровые реплики, состояние мира и фоновые задания отправляются в ChatGPT. Сетевой чат игроков отключён. Ключ SES здесь не нужен." size 25 color "#e3eced"
             hbox:
                 spacing 16
                 textbutton u"Войти в ChatGPT" style "dgsc_button" action Return("login")
                 textbutton u"Проверить модели" style "dgsc_button" sensitive dgsc["auth"] action Return("check")
-                textbutton u"Тест сцены" style "dgsc_button" sensitive dgsc["auth"] action Return("probe")
+                textbutton u"Тест сцены" style "dgsc_button" sensitive dg_ses_link.ready() action Return("probe")
                 textbutton u"Выйти" style "dgsc_button" sensitive dgsc["auth"] action Return("logout")
             text u"«Тест сцены» расходует лимит на один короткий запрос без данных смены." size 22 color "#92cfce"
-            text u"Манера речи" size 36 color "#fff0c8"
+            hbox:
+                spacing 12
+                textbutton u"Характеры" style "dgsc_button" action Return("people")
+                textbutton u"Модель" style "dgsc_button" action Return("models")
+                textbutton (u"Возобновить генерацию" if dgsc["paused"] else u"Пауза генерации") style "dgsc_button" selected dgsc["paused"] action Return("pause")
+            text u"Общая манера речи" size 30 color "#fff0c8"
             text u"По желанию к диалогам добавляются до двух коротких примеров из выбранного мода. Они будут отправлены в ChatGPT. Выбор сохраняется для всех смен SES." size 24 color "#e3eced"
             hbox:
                 spacing 10
@@ -67,9 +72,157 @@ label dgsc_account:
         $ dgsc_action = _return
         if dgsc_action in ("login","check","logout","probe"):
             $ dgsc_note = _ai_run_bg(dg_ses_link.control,dgsc_action) or u"Проверь подключение."
+        elif dgsc_action == "people":
+            call dgsc_people_menu
+            $ dgsc_note = u""
+        elif dgsc_action == "pause":
+            $ dgsc_note = dg_ses_link.pause()
+        elif dgsc_action == "models":
+            if dg_ses_link.state["auth"] and not dg_ses_link.state["models"]:
+                $ dgsc_note = _ai_run_bg(dg_ses_link.control,"check") or u"Проверь подключение."
+            call screen dgsc_models
+            if _return == "auto":
+                $ dgsc_note = dg_ses_link.select_model("")
+            elif _return in dg_ses_link.state["models"]:
+                $ dgsc_note = dg_ses_link.select_model(_return)
         elif dgsc_action in ("bg_off","bg_seven","bg_bkrr"):
             $ dgsc_note = dg_ses_link.choose_visual(dgsc_action[3:])
         elif dgsc_action in ("off","bkrr","mi_7dl","mi_dj","mi_cl"):
             $ dgsc_note = dg_ses_link.choose(dgsc_action)
         else:
             return
+
+screen dgsc_models():
+    modal True
+    zorder 251
+    key "K_ESCAPE" action Return(False)
+    key "rollback" action NullAction()
+    $ dgsc_choice = dg_ses_link.state["preferred"]
+    add Solid("#081820fa")
+    frame:
+        background Solid("#14313b") align (.5,.5) xsize 1180 padding (45,36)
+        vbox:
+            spacing 18 xsize 1090
+            text u"Модель ChatGPT" size 43 color "#fff0c8"
+            text u"Для обновления списка нажми «Проверить модели» на предыдущем экране." size 24 color "#e3eced"
+            textbutton u"Авто" style "dgsc_button" selected (not dgsc_choice) action Return("auto")
+            viewport:
+                mousewheel True draggable True scrollbars "vertical" ysize 480
+                vbox:
+                    spacing 6
+                    for dgsc_slug in dg_ses_link.state["models"]:
+                        textbutton dgsc_slug style "dgsc_button" xsize 980 selected (dgsc_choice == dgsc_slug) action Return(dgsc_slug)
+            textbutton u"Назад" style "dgsc_button" action Return(False)
+
+screen dgsc_people():
+    modal True
+    zorder 251
+    key "K_ESCAPE" action Return(False)
+    key "rollback" action NullAction()
+    add Solid("#081820fa")
+    frame:
+        background Solid("#14313b") align (.5,.5) xsize 1360 padding (50,42)
+        vbox:
+            spacing 22 xsize 1260
+            text u"Характеры" size 46 color "#fff0c8"
+            text u"Настройки общие для всех смен. Активные описания попадают в запросы ChatGPT, в том числе в фоновые сцены." size 26 color "#e3eced"
+            viewport:
+                mousewheel True draggable True scrollbars "vertical" ysize 540
+                vbox:
+                    spacing 8
+                    for dgsc_id, dgsc_name in dg_ses_link.actors():
+                        $ dgsc_mode = dg_ses_link.profile(dgsc_id)["mode"]
+                        textbutton (dgsc_name + u"    ·    " + dg_ses_link.MODE_NAMES[dgsc_mode]) style "dgsc_button" xsize 1150 selected (dgsc_mode != "off") action Return(dgsc_id)
+            textbutton u"Назад" style "dgsc_button" action Return(False)
+
+screen dgsc_person(actor, note):
+    modal True
+    zorder 252
+    key "K_ESCAPE" action Return("back")
+    key "rollback" action NullAction()
+    $ dgsc_p = dg_ses_link.profile(actor)
+    add Solid("#081820fa")
+    frame:
+        background Solid("#14313b") align (.5,.5) xsize 1510 padding (46,34)
+        vbox:
+            spacing 13 xsize 1418
+            text (_ai_char_info()[actor]["name"] + u"   /   Характер") size 43 color "#fff0c8"
+            text u"«Выкл.» сохраняет черновик. «Дополнить» сохраняет и исходные черты. «Заменить» меняет описание характера. Память и события остаются." size 24 color "#e3eced"
+            hbox:
+                spacing 12
+                for dgsc_m in dg_ses_link.MODES:
+                    textbutton dg_ses_link.MODE_NAMES[dgsc_m] style "dgsc_button" selected (dgsc_p["mode"] == dgsc_m) action Return("mode_" + dgsc_m)
+            viewport:
+                mousewheel True draggable True scrollbars "vertical" ysize 402
+                vbox:
+                    spacing 10
+                    for dgsc_field, dgsc_caption in dg_ses_link.FIELDS:
+                        hbox:
+                            spacing 18
+                            textbutton dgsc_caption style "dgsc_button" text_size 24 xsize 255 action Return(dgsc_field)
+                            text (dgsc_p[dgsc_field] or u"—") size 23 color "#e3eced" xmaximum 1070 yalign .5 substitute False
+            text u"Образцы речи для личных диалогов при активном профиле" color "#97eee1" size 25
+            hbox:
+                spacing 9
+                textbutton u"Общий выбор" style "dgsc_button" text_size 22 selected (dgsc_p["source"] == "global") action Return("src_global")
+                for dgsc_key in ("off","bkrr","mi_7dl","mi_dj","mi_cl"):
+                    textbutton dg_ses_link.SOURCE_NAMES[dgsc_key] style "dgsc_button" text_size 22 selected (dgsc_p["source"] == dgsc_key) sensitive (dgsc_key=="off" or (dg_ses_link.state["bkrr"] if dgsc_key=="bkrr" else dg_ses_link.state["seven"])) action Return("src_" + dgsc_key)
+            text (note or u"Нажми на название поля для редактирования. В коротких сценах важнее первые строки.") size 22 color "#ffd598"
+            hbox:
+                spacing 18
+                textbutton u"Назад" style "dgsc_button" action Return("back")
+                textbutton u"Сбросить профиль" style "dgsc_button" action Return("reset")
+
+screen dgsc_edit(caption, initial, reset):
+    modal True
+    zorder 253
+    default dgsc_draft = initial
+    key "K_ESCAPE" action Return(False)
+    key "rollback" action NullAction()
+    add Solid("#081820fa")
+    frame:
+        background Solid("#14313b") align (.5,.5) xsize 1320 padding (50,42)
+        vbox:
+            spacing 24 xsize 1220
+            text caption color "#fff0c8" size 40
+            if not reset:
+                text u"До 220 символов. Скобки разметки удаляются. Оставь пустым для очистки." color "#97eee1" size 23
+                frame:
+                    background Solid("#091822") padding (22,20) xsize 1210 ysize 310
+                    input:
+                        value ScreenVariableInputValue("dgsc_draft")
+                        length 220 copypaste True xmaximum 1160 default_focus True
+                        color "#fff9ec" size 27
+            hbox:
+                spacing 14
+                if reset:
+                    textbutton u"Сбросить" style "dgsc_button" action Return(True)
+                else:
+                    textbutton u"Сохранить" style "dgsc_button" action Return(dgsc_draft)
+                textbutton u"Отмена" style "dgsc_button" action Return(False)
+
+label dgsc_people_menu:
+    while True:
+        call screen dgsc_people
+        if _return not in _ai_char_info():
+            return
+        $ dgsc_actor = _return
+        $ dgsc_feedback = u""
+        while dgsc_actor in _ai_char_info():
+            call screen dgsc_person(dgsc_actor, dgsc_feedback)
+            $ dgsc_op = _return
+            if dgsc_op in dg_ses_link.FIELD_NAMES:
+                call screen dgsc_edit(dg_ses_link.FIELD_NAMES[dgsc_op], dg_ses_link.profile(dgsc_actor)[dgsc_op], False)
+                if _return is not False:
+                    $ dgsc_feedback = dg_ses_link.save_field(dgsc_actor, dgsc_op, _return)
+                    $ _return = None
+            elif dgsc_op == "reset":
+                call screen dgsc_edit(u"Удалить профиль для всех смен?", "", True)
+                if _return is True:
+                    $ dgsc_feedback = dg_ses_link.save_field(dgsc_actor, "reset", None)
+            elif dgsc_op in ("mode_off","mode_extend","mode_replace"):
+                $ dgsc_feedback = dg_ses_link.save_field(dgsc_actor, "mode", dgsc_op[5:])
+            elif dgsc_op in ("src_global","src_off","src_bkrr","src_mi_7dl","src_mi_cl","src_mi_dj"):
+                $ dgsc_feedback = dg_ses_link.save_field(dgsc_actor, "source", dgsc_op[4:])
+            else:
+                $ dgsc_actor = None

@@ -5,6 +5,7 @@ import hashlib
 import json
 from pathlib import Path
 import shutil
+import subprocess
 import sys
 import tempfile
 import uuid
@@ -37,6 +38,32 @@ def verify(game):
         if path.name not in expected:
             raise ValueError('Дополнительный скрипт SES '+path.name)
 
+def files():
+    for name in MODULES:
+        yield HERE.parent/'don_gen'/name, 'worker/'+name
+    for src,target in [('connector.rpy.in','connector.rpy'),('dg_ses_link.py','dg_ses_link.py'),
+                       ('worker.py','worker/worker.py'),('v28.json','v28.json')]:
+        yield HERE/src,target
+
+def health(dest):
+    meta=json.loads((dest/'bridge.json').read_text(encoding='utf-8'))
+    if meta.get('owner')!=MARKER or meta.get('version')!='P2':
+        raise ValueError('Нужно обновить адаптер до P2.')
+    for source,name in files():
+        if source.read_bytes()!=(dest/name).read_bytes():
+            raise ValueError('Переустанови адаптер. Отличается '+name)
+    # Never run an arbitrary binary recorded in an existing game.
+    if Path(meta['python']).resolve()!=Path(sys.executable).resolve():
+        raise ValueError('Путь Python изменился. Установи адаптер заново.')
+    try:
+        proc=subprocess.run([sys.executable,'-I','-B',str(dest/'worker'/'worker.py')],
+                            input=b'{"op":"health"}',stdout=subprocess.PIPE,
+                            stderr=subprocess.DEVNULL,timeout=20)
+        if proc.returncode or json.loads(proc.stdout)!=dict(ok=True,version='P2'):
+            raise ValueError('Не удалось запустить локальный модуль P2.')
+    except subprocess.TimeoutExpired:
+        raise ValueError('Локальный модуль не ответил за 20 секунд.')
+
 def apply(path, mode='install'):
     if sys.version_info<(3,8):
         raise ValueError('Нужен Python 3.8 или новее.')
@@ -52,6 +79,11 @@ def apply(path, mode='install'):
         meta = json.loads((dest/'bridge.json').read_text(encoding='utf-8'))
         if meta.get('owner')!=MARKER:
             raise ValueError('Папка не принадлежит адаптеру.')
+    if mode=='doctor':
+        if not dest.is_dir():
+            raise ValueError('Адаптер не установлен.')
+        health(dest)
+        return 'SES Connect P2 OK. Проверены SES, файлы адаптера и запуск Python без сети.'
     if mode=='remove' and not dest.exists():
         return 'Адаптер уже удалён.'
     if mode not in ('install','remove'):
@@ -63,14 +95,12 @@ def apply(path, mode='install'):
         if mode=='install':
             stage.mkdir()
             (stage/'worker').mkdir()
-            for name in MODULES:
-                shutil.copyfile(str(HERE.parent/'don_gen'/name),str(stage/'worker'/name))
-            for src,target in [('connector.rpy.in','connector.rpy'),('dg_ses_link.py','dg_ses_link.py'),
-                               ('worker.py','worker/worker.py'),('v28.json','v28.json')]:
-                shutil.copyfile(str(HERE/src),str(stage/target))
-            (stage/'bridge.json').write_text(json.dumps(dict(owner=MARKER,python=sys.executable)),encoding='utf-8')
+            for source,target in files():
+                shutil.copyfile(str(source),str(stage/target))
+            (stage/'bridge.json').write_text(json.dumps(dict(owner=MARKER,version='P2',python=sys.executable)),encoding='utf-8')
             for script in stage.rglob('*.py'):
                 compile(script.read_bytes(),str(script),'exec')
+            health(stage)
             dest.parent.mkdir(parents=True,exist_ok=True)
         if dest.exists():
             dest.rename(backup)
@@ -88,7 +118,7 @@ def apply(path, mode='install'):
 if __name__=='__main__':
     parser=argparse.ArgumentParser()
     parser.add_argument('game',nargs='?',default=r'D:\SteamLibrary\steamapps\common\Everlasting Summer')
-    parser.add_argument('--mode',choices=('check','install','remove'),default='install')
+    parser.add_argument('--mode',choices=('check','install','remove','doctor'),default='install')
     opt=parser.parse_args()
     try:
         print(apply(opt.game,opt.mode))

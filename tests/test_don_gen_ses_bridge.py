@@ -51,9 +51,145 @@ class BridgeTests(unittest.TestCase):
         self.client.generate.return_value=SCENE
         self.store=SimpleNamespace(_ai_day_num=lambda:3,persistent=SimpleNamespace(),
                                    mods={},_ai_set_bg=Mock(),_AI_MOD_VERSION='v28',_ai_request=Mock())
+        self.store._AI_CHAR_INFO={'mi':{'name':'A'},'el':{'name':'B'}}
+        self.store._AI_CONVERSATION_IDENTITIES=dict(mi='short biography',el='other')
+        self.store._AI_CONVERSATION_VOICES=dict(mi='standard voice',el='other')
+        self.store._ai_char_info=lambda:self.store._AI_CHAR_INFO
+        self.store._ai_character_enabled=lambda c:c in self.store._AI_CHAR_INFO
+        self.store._ai_personality=lambda c,default='':'original'
         link._store=self.store
+        link.state.update(profiles={},paused=False,preferred='',models=[])
         link.state.update(auth=True,source='off',last='',count=0,failed=0)
         self.job=dict(op='generate',source='off',payload=payload(),actor='el',day=3)
+
+    def test_profile_draft_activation_reload_and_reset(self):
+        config=SimpleNamespace(gamedir=str(self.game),label_overrides={})
+        def install():
+            with patch.object(link,'_read',side_effect=[{},{'python':sys.executable}]),patch.object(link,'_invoke',return_value=dict(ok=True,auth=True)):
+                link.install(self.store,config)
+        install()
+        link.choose('bkrr')
+        link.save_field('mi','nature','  Тестовый  [профиль]{b}\n')
+        link.save_field('mi','voice','я'*300)
+        link.save_field('mi','source','mi_dj')
+        self.assertEqual(self.store._ai_personality('mi'),'original')
+        self.assertEqual(link.actor_source('mi'),'bkrr')
+        link.save_field('mi','mode','extend')
+        self.assertTrue(self.store._ai_personality('mi').startswith('Характер: Тестовый профильb'))
+        self.assertTrue(self.store._ai_personality('mi').endswith('original'))
+        self.assertEqual(len(link.profile('mi')['voice']),220)
+        self.assertEqual(link.actor_source('mi'),'mi_dj')
+        self.assertEqual(self.store._ai_personality('el'),'original')
+        self.assertEqual(link.actor_source('el'),'bkrr')
+        link.save_field('mi','mode','replace')
+        link.state['profiles']={}
+        install()
+        self.assertNotIn('original',self.store._ai_personality('mi'))
+        self.assertIn('профиль',self.store._ai_personality('mi'))
+        self.store._ai_character_enabled=lambda c:False
+        self.assertEqual(self.store._ai_personality('mi'),'original')
+        self.assertEqual(link.actor_source('mi'),'bkrr')
+        link.save_field('mi','reset',None)
+        self.assertNotIn('mi',self.store.persistent.dg_ses_profiles)
+
+    def test_group_scene_biography_and_voice(self):
+        config=SimpleNamespace(gamedir=str(self.game),label_overrides={})
+        with patch.object(link,'_read',side_effect=[{},{'python':sys.executable}]),patch.object(link,'_invoke',return_value=dict(ok=True,auth=True)):
+            link.install(self.store,config)
+        identities=self.store._AI_CONVERSATION_IDENTITIES
+        voices=self.store._AI_CONVERSATION_VOICES
+        link.save_field('mi','nature','custom')
+        link.save_field('mi','voice','short phrases')
+        self.assertEqual(identities.get('mi'),'short biography')
+        self.assertEqual(voices.get('mi'),'standard voice')
+        link.save_field('mi','mode','extend')
+        self.assertIn('short biography',identities.get('mi'))
+        self.assertIn('custom',identities.get('mi'))
+        self.assertEqual(voices.get('mi'),'short phrases. standard voice')
+        link.save_field('mi','mode','replace')
+        self.assertNotIn('short biography',identities.get('mi'))
+        self.assertEqual(voices.get('mi'),'short phrases')
+        self.assertEqual(voices.get('el'),'other')
+        link.save_field('mi','mode','off')
+        self.assertEqual(identities.get('mi'),'short biography')
+        self.assertEqual(voices.get('mi'),'standard voice')
+
+    def test_profile_source_no_world_or_draft_leaks(self):
+        link.save_field('mi','drive','секрет черновика')
+        link.save_field('mi','source','off')
+        link.choose('bkrr')
+        link._request=lambda char:link.portal(json.dumps(payload()))
+        with patch.object(link,'_invoke',return_value=dict(ok=True,content=SCENE)) as invoke:
+            link.request('mi')
+            self.assertEqual(invoke.call_args.args[0]['source'],'bkrr')
+            link.save_field('mi','mode','replace')
+            link.request('mi')
+            self.assertEqual(invoke.call_args.args[0]['source'],'off')
+            link.request('el')
+            self.assertEqual(invoke.call_args.args[0]['source'],'bkrr')
+            link.portal(json.dumps(payload()))
+            self.assertEqual(invoke.call_args.args[0]['source'],'off')
+            for call in invoke.call_args_list:
+                self.assertNotIn('секрет',json.dumps(call.args[0],ensure_ascii=False))
+
+    def test_pause_no_queued_calls(self):
+        with patch.object(link,'_invoke',return_value=dict(ok=True,content=SCENE)) as invoke:
+            link.pause()
+            self.assertFalse(link.ready())
+            self.assertEqual(link.probe(),link.ERRORS['paused'])
+            self.assertIn('error',json.loads(link.portal(json.dumps(payload()))[0]))
+            self.assertEqual(link.run(self.job,1)['error'],'paused')
+            invoke.assert_not_called()
+            self.assertTrue(self.store.persistent.dg_ses_paused)
+            link.pause()
+            self.assertTrue(link.ready())
+            link.portal(json.dumps(payload()))
+            invoke.assert_called_once()
+
+    def test_account_model_and_unavailable_choice(self):
+        self.client.list_models.return_value=[dict(slug='gpt-4'),dict(slug='gpt-5')]
+        with patch.object(link,'_invoke',side_effect=lambda j,t:worker.run(j,self.game,self.tmp,self.client)):
+            link.control('check')
+            self.assertEqual(link.state['models'],['gpt-4','gpt-5'])
+            self.assertEqual(link.select_model('bogus'),link.ERRORS['model'])
+            link.select_model('gpt-4')
+            link.portal(json.dumps(payload()))
+            self.assertEqual(self.client.generate.call_args.kwargs['model'],'gpt-4')
+            self.client.list_models.return_value=[dict(slug='gpt-5')]
+            self.assertIn('error',json.loads(link.portal(json.dumps(payload()))[0]))
+            self.client.generate.assert_called_once()
+            link.select_model('')
+            link.portal(json.dumps(payload()))
+            self.assertIsNone(self.client.generate.call_args.kwargs['model'])
+            link.control('logout')
+            self.assertFalse(link.ready())
+            self.assertFalse(link.state['models'])
+
+    def test_errors_are_redacted(self):
+        for code,kind in [(401,'login'),(403,'denied'),(429,'limit'),(502,'service'),(400,'provider')]:
+            error=worker.provider_error(Exception('sensitive HTTP %d'%code))
+            self.assertNotIn('sensitive',str(error))
+            self.assertEqual(error['error'],kind)
+
+    def test_real_client_with_fake_sse(self):
+        from io import BytesIO
+        client=worker.dg_backend.Client(str(self.tmp))
+        models=BytesIO(b'{"models":[{"slug":"gpt-5"},{"slug":"gpt-4"}]}')
+        events=[dict(type='response.output_text.delta',delta=SCENE),
+                dict(type='response.completed',response=dict(status='completed'))]
+        stream=BytesIO(b''.join(b'data: '+json.dumps(event).encode()+b'\n\n' for event in events))
+        self.job['model']='gpt-4'
+        with patch.object(client,'authenticated',return_value=True),patch.object(client,'_authorized',side_effect=[models,stream]) as post:
+            out=worker.run(self.job,self.game,self.tmp,client)
+        self.assertEqual(out['content'],SCENE)
+        self.assertEqual(post.call_count,2)
+        route,body=post.call_args.args
+        self.assertEqual(route,'/responses')
+        sent=json.loads(body)
+        self.assertFalse(sent['store'])
+        self.assertEqual(sent['model'],'gpt-4')
+        self.assertFalse(sent['tools'])
+        self.assertNotIn('old-provider',str(body))
 
     def test_roundtrip(self):
         def simulate(job,_timeout):
@@ -221,15 +357,22 @@ class BridgeTests(unittest.TestCase):
             installer.apply(self.game)
         dest=self.game/'mods'/installer.NAME
         self.assertFalse(dest.exists())
-        with patch.object(installer.hashlib,'sha256',side_effect=[Mock(hexdigest=lambda d=d:d) for d in manifest.values()]*2):
+        with patch.object(installer.hashlib,'sha256',side_effect=[Mock(hexdigest=lambda d=d:d) for d in manifest.values()]*4):
             installer.apply(self.game.parent)
             installer.apply(self.game)
+            self.assertIn('P2 OK',installer.apply(self.game,'doctor'))
+            with patch.object(installer,'health',side_effect=ValueError('bad Python')):
+                with self.assertRaises(ValueError):
+                    installer.apply(self.game)
         self.assertTrue((dest/'connector.rpy').exists())
         self.assertTrue(all((self.game/k).read_bytes()==data for k in manifest))
         self.assertFalse((self.game/'ai_api_key.txt').exists())
         with patch.object(link,'_python',sys.executable),patch.object(link,'ROOT',str(dest)),patch.dict(os.environ,LOCALAPPDATA=str(self.tmp)):
             self.assertFalse(link._invoke({'op':'status'},15)['auth'])
             self.assertEqual(link._invoke(self.job,15)['error'],'login')
+        (dest/'worker/worker.py').write_text('pass')
+        with self.assertRaises(ValueError):
+            installer.health(dest)
         installer.apply(self.game,'remove')
         self.assertFalse(dest.exists())
         self.assertTrue((self.game/'ses-assets.rpa').is_file())

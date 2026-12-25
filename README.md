@@ -1,6 +1,10 @@
-# DON-GEN · Sandbox Next A3
+# SES Connect P2 и DON-GEN Sandbox Next A3
 
-**Для установленного SES v28** есть отдельный [SES Connect P1](ses_bridge/README.md). Он добавляет вход в ChatGPT, выбор образцов речи и локальные фоны 7ДЛ и БКРР. Распакуй весь архив и запусти `ses_bridge/Install.cmd`. [Сравнение SES и A3](ses_bridge/COMPARISON_RU.md). Ниже описана самостоятельная A3.
+**Для игры на базе установленного SES v28** скачай [отдельный ZIP SES Connect P2](https://github.com/DONBAS1337/gen_sum/archive/refs/heads/feature/ses-chatgpt.zip). Распакуй его целиком и запусти `ses_bridge/Install.cmd`. Здесь используются собственный вход в ChatGPT, настройка характера персонажей и локальные источники речи и фонов 7ДЛ и БКРР. [Инструкция P2](ses_bridge/README.md) · [Сравнение с A3](ses_bridge/COMPARISON_RU.md).
+
+## Самостоятельная DON-GEN Sandbox Next A3
+
+Для A3 используй корневой установщик `install.ps1`. Ниже описана A3. Сохранения и игровые механики двух версий раздельные.
 
 [Скачать ZIP этой ветки](https://github.com/DONBAS1337/gen_sum/archive/refs/heads/feature/camp-sandbox-next.zip) · [Установка и первый запуск](START_NEXT_RU.md) · [Механики и проверки](SANDBOX_NEXT_RU.md)
 

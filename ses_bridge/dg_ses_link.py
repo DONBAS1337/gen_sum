@@ -15,11 +15,124 @@ SOURCE_NAMES={'off':u'Только SES','bkrr':u'БКРР','mi_7dl':u'7ДЛ','mi
 ERRORS={'login':u'Войди через браузер.', 'worker':u'Проверь Python 3 и установку адаптера.',
         'timeout':u'Время ожидания истекло.', 'provider':u'Не удалось выполнить запрос ChatGPT. Проверь вход, доступ к моделям и сеть.',
         'format':u'Ошибка формата запроса или ответа.', 'busy':u'Идёт другой запрос. Повтори позже.'}
-state=dict(art={},visual='off',auth=False,model='',seven=False,bkrr=False,source='off',last=u'',count=0,failed=0)
+ERRORS.update(paused=u'Новые генерации приостановлены. Уже отправленный запрос может завершиться.',
+              model=u'Модель недоступна. Обнови список или выбери «Авто».',
+              denied=u'Нет доступа к модели. Проверь доступ аккаунта.',
+              limit=u'Лимит ChatGPT исчерпан. Повтори позже.',
+              service=u'Сервис временно недоступен. Повтори позже.')
+state=dict(profiles={},paused=False,preferred='',models=[],art={},visual='off',auth=False,model='',seven=False,bkrr=False,source='off',last=u'',count=0,failed=0)
 _store=None
 _request=None
 _scene=None
 _python=None
+
+FIELDS=(('nature',u'Характер'),('voice',u'Речь'),('drive',u'Инициатива'),
+        ('conflict',u'В споре'),('avoid',u'Избегает'))
+FIELD_NAMES=dict(FIELDS)
+MODES=('off','extend','replace')
+MODE_NAMES={'off':u'Выкл.','extend':u'Дополнить','replace':u'Заменить'}
+_personality=None
+
+def clean(value):
+    if not isinstance(value,type(u'')):
+        return u''
+    return u' '.join(u''.join(c for c in value if c not in u'[]{}' and
+                             (c>=u' ' or c.isspace())).split())[:220]
+
+def normalize(raw):
+    if not isinstance(raw,dict):
+        raw={}
+    p=dict((k,clean(raw.get(k))) for k,label in FIELDS)
+    p['mode']=raw.get('mode') if raw.get('mode') in MODES else 'off'
+    source=raw.get('source')
+    p['source']=source if isinstance(source,type(u'')) and source in SOURCE_NAMES else 'global'
+    return p
+
+def actors():
+    return sorted(((key,item['name']) for key,item in _store._ai_char_info().items()),
+                  key=lambda row:row[1])
+
+def profile(actor):
+    return normalize(state['profiles'].get(actor))
+
+def save_field(actor,key,value):
+    if actor not in _store._ai_char_info():
+        return u'Персонаж недоступен.'
+    profiles=dict(state['profiles'])
+    p=profile(actor)
+    if key=='reset':
+        profiles.pop(actor,None)
+    else:
+        if key in FIELD_NAMES:
+            if not isinstance(value,type(u'')):
+                return u'Поле не изменено.'
+            p[key]=clean(value)
+        elif key=='source' and (value=='global' or value in SOURCE_NAMES):
+            p[key]=value
+        elif key=='mode' and value in MODES:
+            p[key]=value
+        else:
+            return u'Поле не изменено.'
+        profiles[actor]=p
+    _store.persistent.dg_ses_profiles=profiles
+    state['profiles']=profiles
+    return u'Сохранено для всех смен SES.'
+
+def actor_source(actor):
+    if not actor:
+        return 'off'
+    p=state['profiles'].get(actor)
+    if p and p['mode']!='off' and p['source']!='global' and _store._ai_character_enabled(actor):
+        return p['source']
+    return state['source']
+
+def personality(char,default=u''):
+    return describe(char,_personality(char,default))
+
+def describe(char,base):
+    p=state['profiles'].get(char)
+    if not p or p['mode']=='off' or not _store._ai_character_enabled(char):
+        return base
+    parts=[label+u': '+p[key] for key,label in FIELDS if p[key]]
+    if not parts:
+        return base
+    # Some SES prompts only keep the first 160 characters.
+    result=u'. '.join(parts)
+    if p['mode']=='extend' and base:
+        result+=u'. Остальные черты: '+base
+    return result
+
+class Identities(dict):
+    # Guests and the story director use a separate, shorter biography.
+    # Resolve on read so a disabled profile never leaves a modified table.
+    def get(self,char,default=None):
+        return describe(char,dict.get(self,char,default))
+
+class Voices(dict):
+    def get(self,char,default=None):
+        base=dict.get(self,char,default)
+        p=state['profiles'].get(char)
+        if not p or p['mode']=='off' or not _store._ai_character_enabled(char):
+            return base
+        if p['mode']=='replace' and any(p[k] for k,label in FIELDS):
+            return p['voice'] or describe(char,u'')
+        if not p['voice']:
+            return base
+        return p['voice']+(u'. '+base if base else u'')
+
+def pause():
+    state['paused']=not state['paused']
+    _store.persistent.dg_ses_paused=state['paused']
+    return ERRORS['paused'] if state['paused'] else u'Генерация разрешена.'
+
+def select_model(slug):
+    if slug and slug not in state['models']:
+        return ERRORS['model']
+    state['preferred']=slug
+    _store.persistent.dg_ses_model=slug
+    state['model']=''
+    return u'Выбор модели сохранён.'
+
 
 def _read(filename):
     with open(os.path.join(ROOT,filename),'rb') as stream:
@@ -63,7 +176,10 @@ def _invoke(job,timeout):
 def run(job,timeout):
     with LOCK:
         try:
-            result=_invoke(job,timeout)
+            if job['op']=='generate' and not ready():
+                result=dict(ok=False,error='paused' if state['paused'] else 'login')
+            else:
+                result=_invoke(job,timeout)
             if not isinstance(result,dict):
                 raise ValueError()
         except Exception:
@@ -73,6 +189,10 @@ def run(job,timeout):
                 state[k]=result[k]
         if job['op']=='status' and isinstance(result.get('art'),dict):
             state['art']=result['art']
+        if job['op']=='check' and result.get('ok'):
+            state['models']=result['models']
+        if not state['auth'] or job['op']=='login':
+            state['models']=[]
         if result.get('model'):
             state['model']=result['model']
         if not state['auth']:
@@ -84,7 +204,7 @@ def run(job,timeout):
 
 def probe():
     if not ready():
-        return ERRORS['login']
+        return ERRORS['paused' if state['paused'] else 'login']
     # Explicit, paid/limited model call with a fixed input only. No saved game data.
     example={'messages':[{'type':'event','text':u'Проба связи.'}],'world_update':{'relation_delta':0}}
     payload={'messages':[{'role':'user','content':u'Верни ровно этот JSON без разметки: '+json.dumps(example,ensure_ascii=False)}],
@@ -152,7 +272,7 @@ def set_scene(bg_name):
     return _scene(bg_name)
 
 def ready():
-    return state['auth']
+    return state['auth'] and not state['paused']
 
 def request(char,*args,**kwargs):
     previous=getattr(TLS,'actor',None)
@@ -165,7 +285,7 @@ def request(char,*args,**kwargs):
 def portal(body,timeout=75,candidate=''):
     # Candidate is deliberately never read, saved, tested or forwarded.
     if not ready():
-        return json.dumps({'error':{'code':'upstream_unavailable','message':ERRORS['login']}}),None
+        return json.dumps({'error':{'code':'upstream_unavailable','message':ERRORS['paused' if state['paused'] else 'login']}}),None
     try:
         if isinstance(body,bytes):
             body=body.decode('utf-8')
@@ -173,7 +293,7 @@ def portal(body,timeout=75,candidate=''):
         payload=dict((k,data[k]) for k in ('messages','response_format','max_tokens') if k in data)
         actor=getattr(TLS,'actor',None)
         day=_store._ai_day_num() if actor else 1
-        job=dict(op='generate',payload=payload,actor=actor,day=day,source=state['source'] if actor else 'off')
+        job=dict(op='generate',payload=payload,actor=actor,day=day,source=actor_source(actor),model=state['preferred'])
         response=run(job,max(90,min(240,int(timeout)*3)))
         if not response.get('ok'):
             return json.dumps({'error':{'code':'upstream_unavailable','message':state['last']}}),None
@@ -202,7 +322,7 @@ def notice():
     _store.renpy.notify(u'Сетевой чат игроков отключён в SES Connect.')
 
 def install(store,config):
-    global _store,_request,_python,_scene
+    global _store,_request,_python,_scene,_personality
     # Block the old transport even if initialization is interrupted.
     store._ai_portal_post=portal
     store._ai_api_key=ready
@@ -215,6 +335,7 @@ def install(store,config):
     store._ai_check_api_key=disabled
     store._ai_paste_key=disabled
     store._AI_KEY_PORTAL_URL=''
+    store._AI_CHAT_ORIGIN=''
     store._AI_MODEL='ChatGPT'
     if getattr(store,'_AI_MOD_VERSION',None)!='v28':
         raise RuntimeError('SES Connect requires v28')
@@ -229,6 +350,18 @@ def install(store,config):
     if store._ai_set_bg is not set_scene:
         _scene=store._ai_set_bg
     store._ai_set_bg=set_scene
+    if store._ai_personality is not personality:
+        _personality=store._ai_personality
+    store._ai_personality=personality
+    store._AI_CONVERSATION_IDENTITIES=Identities(store._AI_CONVERSATION_IDENTITIES)
+    store._AI_CONVERSATION_VOICES=Voices(store._AI_CONVERSATION_VOICES)
+    saved=getattr(store.persistent,'dg_ses_profiles',None)
+    state['profiles']=dict((k,normalize(v)) for k,v in saved.items()
+                           if k in store._AI_CHAR_INFO) if isinstance(saved,dict) else {}
+    state['paused']=getattr(store.persistent,'dg_ses_paused',None) is True
+    preferred=getattr(store.persistent,'dg_ses_model',None)
+    state['preferred']=preferred if isinstance(preferred,type(u'')) and clean(preferred)==preferred else ''
+    state.update(auth=False,model='',models=[])
     visual=getattr(store.persistent,'dg_ses_visual',None)
     state['visual']=visual if visual in ('seven','bkrr') else 'off'
     _python=_read('bridge.json')['python']
