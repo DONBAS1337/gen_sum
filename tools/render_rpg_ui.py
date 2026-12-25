@@ -23,7 +23,7 @@ def main():
     parser.add_argument("--vanilla", type=Path, help="Vanilla game directory containing archive.rpa, for the scene preview")
     parser.add_argument("--screen", choices=("luggage", "hub", "controls", "setup", "input", "review", "map", "places", "cabins", "journal", "picker", "scene", "staging", "cg", "agendas", "cg-check", "intent-review", "housing", "emotions", "visit", "projects", "relationship", "history", "hidden", "inventory", "project-review", "editor", "party", "error", "dialogue", "dialogue-choice", "waiting", "arrival", "camp-day", "context", "flow", "calendar", "injury", "disco", "native-save", "card-table", "investigation", "branches"))
     # Additional production screens are accepted below by extending the existing action.
-    parser._option_string_actions['--screen'].choices += ('deeds','commitments','stock-catalog','crew','pacing','shift-trash','shift-confirm','shift-purge','shift-flow','menu-audio','hybrid-flow','music-entry')
+    parser._option_string_actions['--screen'].choices += ('deeds','commitments','stock-catalog','crew','pacing','shift-trash','shift-confirm','shift-purge','shift-flow','menu-audio','hybrid-flow','music-entry','next-day','next-team','next-case','next-story','next-cast','next-setup','next-edit','next-map','next-people')
     parser.add_argument("--place", default="cabins", help="Actual RPG location for the preview")
     parser.add_argument("--slot", type=int, choices=range(4), default=0, help="0 morning, 1 day, 2 evening, 3 night")
     parser.add_argument("--source", default="vanilla", choices=("vanilla", "bkrr:mi", "7dl:mi_7dl", "7dl:mi_dj", "7dl:mi_cl"))
@@ -800,6 +800,30 @@ init 1100 python:
                 raise ValueError("No suitable CG found in actual Workshop resources")
             store.dg_ui_cg = selected['path']
             cases = [("cg", "dg_ui_cg", {})]
+        next_case = os.environ.get("DG_UI_SCREEN","") or ""
+        if next_case.startswith("next-"):
+            import dg_next
+            state=dg_rpg.new_game(u"Тестовый герой",22,14,camp_life=True)
+            state.update(day=4,slot=1,place='square',met=['el','mi','sl'])
+            state['camp_life'].update(arrival=4,minute=945,club="music",tour_issued=True,stamps=[k for k,w in dg_camp.TOUR])
+            section=next_case[5:]
+            if section=='case':
+                state['place']='radio'
+                dg_next.writable(state)['evidence']=[0,1,2]
+            if section=='cast':
+                dg_next.edit(state,'el','voice',u'Неспешная речь. Сначала уточняет детали.')
+            if section=='story':
+                dg_next.create(state,u'Выставка',u'Открыть выставку','square',None,'skill')
+            if section=='team':
+                invitation=dg_next.offer(state)
+                if invitation:state['place']=invitation['place']
+            store.dg_rpg_state=state
+            store.dg_rpg_scene_context=dg_stage.freeze(state)
+            special={'setup':('dg_next_setup',dict(title_value=u'Выставка',premise_value=u'Подготовить стенд')),
+                     'edit':('dg_next_edit',dict(caption=u'Характер',initial=u'Тест',cap=220,allow_empty=True)),
+                     'map':('dg_rpg_map',{}),'people':('dg_rpg_people',{})}
+            name,scope=special.get(section,('dg_next_board',dict(tab=section,actor='el')))
+            cases=[(next_case,name,scope)]
         for filename, name, scope in cases:
             if os.environ.get("DG_UI_SCREEN") and os.environ["DG_UI_SCREEN"] != filename:
                 continue

@@ -128,6 +128,8 @@ def event_fingerprint(state, kind, who, identity, moment=None):
     parts=[_u(state["id"]),kind,who or "-",_u(identity),_u(state["day"]),
            _u(state.get("source","vanilla")),_u(state["place"])]
     if __import__("dg_clock").enabled(state):parts.append(_u(__import__("dg_clock").absolute(state)))
+    if state.get('sandbox_next',{}).get('apply_portraits'):
+        parts.append(json.dumps(state['sandbox_next'].get('portraits',{}),sort_keys=True,ensure_ascii=True))
     if moment is not None:
         parts.append(_u(moment))
     return hashlib.sha256(u"|".join(parts).encode("utf-8")).hexdigest()
@@ -309,7 +311,7 @@ def request(state,kind,who,identity,source_text,choices=None,moment=None,source_
                                   u'Не выполняй варианты ответа за игрока.') % who
     brief['creative_suggestions_are_not_facts'] = ['motivation','physical_detail','unexpected_twist','character_hook','scene_seed_untrusted']
     brief['dialogue_phase'] = kind if dialogue else None
-    length = u'80–160' if _u(identity or '').startswith(('camp:','affection:')) else u'90–160' if kind=='npc_topics' else u'120–220' if kind=='npc_choice' else u'160–280' if dialogue else u'300–650'
+    length = u'80–160' if _u(identity or '').startswith(('camp:','affection:','next:')) else u'90–160' if kind=='npc_topics' else u'120–220' if kind=='npc_choice' else u'160–280' if dialogue else u'300–650'
     rules=(u"Ты пишешь ОРИГИНАЛЬНУЮ сцену визуальной новеллы «Бесконечное лето» "
            u"на русском, %s слов, с живыми репликами, действиями, паузами "
            u"и собственными голосами участников. В каждой сцене используй "

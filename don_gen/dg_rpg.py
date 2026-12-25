@@ -172,6 +172,7 @@ def validate(state):
     for field, keys in (("stats", ("kindness", "curiosity", "skill")), ("affinity", NPC_NAMES)):
         if not isinstance(state.get(field), dict) or any(type(state[field].get(k)) is not int for k in keys):
             raise ValueError("Invalid shift counters")
+    __import__('dg_next').validate(state)
     __import__('dg_memory').validate(state)
     __import__('dg_agents').validate(state)
     __import__('dg_housing').validate(state)

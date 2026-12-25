@@ -104,3 +104,43 @@ def people_by_location(state, query=u"", known_only=False):
         })
     return sorted(result, key=lambda row: (
         row["place"] != snapshot["place"], row["title"].lower(), row["place"]))
+
+
+def live_positions(state):
+    """Project positions on the original map without ticking time on redraw."""
+    return dict((row['place'], row['people']) for row in people_by_location(state))
+
+
+def marker_positions(groups):
+    positions = {}
+    for place, rect in regions():
+        x, y = center(rect)
+        for index, pair in enumerate(groups.get(place, [])[:4]):
+            positions[pair[0]] = (x - 21 + index * 30, rect[1] - 40)
+    return positions
+
+
+def displacement(previous, who, x, y):
+    old_x, old_y = (previous or {}).get(who, (x, y))
+    return (old_x - x, old_y - y)
+
+# A compact transit diagram, independent of the optional classic art.
+SCHEMATIC = (
+    ('forest',470,188), ('forest_path',806,188), ('campfire',1142,188),
+    ('music',470,360), ('cabins',806,360), ('infirmary',1142,360), ('stage',1480,360),
+    ('gate',166,536), ('clubs',470,536), ('square',806,536),
+    ('canteen',1142,536), ('cabins_south',1480,536),
+    ('radio',470,712), ('library',806,712), ('sports',1142,712), ('beach',1480,712),
+    ('boathouse',470,888), ('pier',806,888), ('lake',1142,888))
+SCHEMATIC_LINES = (
+    ('forest','forest_path','campfire'),('forest_path','cabins','square','library'),
+    ('gate','clubs','square','canteen','cabins_south','beach'),
+    ('radio','clubs'),('music','cabins'),('music','stage'),
+    ('square','infirmary'),('square','sports'),('boathouse','pier','beach','lake'))
+
+def schematic_points():
+    return dict((key,(x,y)) for key,x,y in SCHEMATIC)
+
+def schematic_markers(groups):
+    return dict((who,(x-82+42*i,y-78)) for place,x,y in SCHEMATIC
+                for i,(who,name) in enumerate(groups.get(place,[])[:4]))

@@ -17,6 +17,7 @@ init 1001 python:
     import dg_visual
     import dg_stage
     import dg_map
+    import dg_next
     import dg_resources
     import dg_turn
     import dg_agents
@@ -207,6 +208,22 @@ init 1001 python:
     def dg_camp_button_surface(fill, edge):
         return DgCampButton(fill, edge)
 
+    class DgNextDiagram(renpy.Displayable):
+        def render(self,width,height,st,at):
+            result = renpy.Render(1920,1080)
+            canvas = result.canvas()
+            canvas.rect("#0e242e",(0,0,1920,1080))
+            canvas.polygon("#133845",[(0,810),(420,766),(840,824),(1240,798),(1640,610),(1920,585),(1920,1080),(0,1080)])
+            for radius in (135,162,200,249):
+                canvas.circle("#1c3940",(806,536),radius,2)
+            points = dg_map.schematic_points()
+            for path in dg_map.SCHEMATIC_LINES:
+                stops = [points[k] for k in path]
+                if path == ("music","stage"):
+                    stops = [stops[0],(470,274),(1480,274),stops[-1]]
+                canvas.lines("#58938b",False,stops,4)
+            return result
+
     class DgNavIcon(renpy.Displayable):
         def __init__(self,kind,**kwargs):
             super(DgNavIcon,self).__init__(**kwargs)
@@ -317,6 +334,31 @@ init 1001 python:
             dg_rpg.save(dg_rpg_root(),store.dg_rpg_state)
         logging.getLogger("don_gen").info("RPG opened id=%s", game_id)
         renpy.block_rollback()
+
+    def dg_next_change(action, arg=None):
+        try:
+            candidate = dg_rpg.load(dg_rpg_root(), dg_rpg_state["id"])
+            if action == "episode":
+                pending = dg_turn.begin(candidate)
+                context = dg_stage.freeze(candidate)
+                result = dg_next.outcome(pending["state"], arg)
+                dg_rpg.validate(pending["state"])
+                pending.update(who=result["who"], intention=result["title"], result=result["text"], next_scene=True)
+                store.dg_rpg_scene_context = context
+                store.dg_rpg_state = pending["state"]
+                store.dg_rpg_pending_turn = pending
+                store.dg_next_result = result
+            else:
+                dg_next.configure(candidate,action,arg)
+                dg_rpg.save(dg_rpg_root(),candidate)
+                store.dg_rpg_state = candidate
+            renpy.block_rollback()
+            return True
+        except (ValueError,TypeError,KeyError,IndexError):
+            renpy.notify(u"Проверь место, время, силы и заполненные поля.")
+        except (OSError, IOError):
+            renpy.notify(u"Не удалось прочитать или сохранить смену.")
+        return False
 
     def dg_rpg_apply(action, arg=None):
         if action in ("music_door", "cabin_door"):
@@ -563,6 +605,7 @@ init 1001 python:
         context = json.loads(prompt)
         context['visual_scene_facts'] = dg_rpg_visual_brief(current)
         context['voice_reference']=dg_rpg_voice_reference(current,plan.get('who'),plan['action'])
+        instructions += dg_next.enrich(context,current,hybrid_context['present'],plan.get('who'))
         prompt = json.dumps(context, ensure_ascii=False, sort_keys=True)
         app = dg_runtime.app
         # The 7DL source is read-only reference context, never executed.
@@ -634,6 +677,7 @@ init 1001 python:
         if kind in ('result','npc_result') and dg_rpg_scene_context is not None:
             present=list(dg_rpg_scene_context['present'])
             context['scene_identity']['present_people']=[(code,dg_rpg.NPC_NAMES[code]) for code in present]
+        instructions += dg_next.enrich(context,state,present,who,pending.get("result") if pending and pending.get("next_scene") else None)
         prompt = json.dumps(context, ensure_ascii=False, sort_keys=True)
         instructions+=u" "+dg_adult.scene_policy(state,who)+u" "+dg_stage.FORMATTING
         if not app.models:
@@ -1045,6 +1089,7 @@ init 1001 python:
             raise ValueError(violation)
         logging.getLogger("don_gen").info("AI scene request npc=%s day=%d", who, state["day"])
         app.set_status(u"Создаём особую сцену…")
+        instructions += dg_next.enrich(context,state,dg_stage.freeze(state,who)["present"],who)
         story_text = dg_consistency.generate(app.client,instructions,json.dumps(context,ensure_ascii=False),dg_stage.freeze(state,who)["present"],
                                          model=model, effort=dg_backend.DEFAULT_EFFORT,
                                          fast_mode=persistent.dg_fast_mode)
@@ -1442,9 +1487,18 @@ screen dg_rpg_adult_settings:
                 text u"Герой несовершеннолетний. Включение недоступно." style "dg_text" size 26 color "#ffe5b4"
             textbutton u"ОТМЕНА" style "dg_act" action Return(False)
 
+default dg_next_prev = None
+default dg_next_result = None
+
+transform dg_next_glide(delta):
+    xoffset (delta[0])
+    yoffset (delta[1])
+    easeout 0.75 xoffset 0 yoffset 0
+
 screen dg_rpg_map:
     modal True
     default dg_map_hover = None
+    $ dg_live = dg_map.live_positions(dg_rpg_state)
     $ dg_map_background = dg_rpg_map_asset("map_bg.jpg")
     $ dg_map_available = dg_rpg_map_asset("map_avaliable.jpg")
     $ dg_map_selection = dg_rpg_map_asset("map_selected.jpg")
@@ -1466,25 +1520,44 @@ screen dg_rpg_map:
                     action Return(("go", slug))
         for slug, rect in dg_map.regions():
             $ map_x, map_y = dg_map.center(rect)
-            $ map_people = dg_rpg.at_place(dg_rpg_state, slug)
+            $ map_people = dg_live.get(slug, [])
             for index, pair in enumerate(map_people[:4]):
                 $ map_icon = dg_map_npc_icon(pair[0])
                 if map_icon is not None:
-                    add map_icon xpos (map_x - 21 + index * 30) ypos (rect[1] - 40)
+                    add map_icon xpos (map_x - 21 + index * 30) ypos (rect[1] - 40) at dg_next_glide(dg_map.displacement(dg_next_prev,pair[0],map_x-21+index*30,rect[1]-40))
+                else:
+                    text pair[1][:1] size 22 color "#ffedbb" outlines [(2,"#101923",0,0)] xpos (map_x - 21 + index * 30) ypos (rect[1] - 40) at dg_next_glide(dg_map.displacement(dg_next_prev,pair[0],map_x-21+index*30,rect[1]-40))
+            if len(map_people) > 4:
+                text (u"+%d" % (len(map_people)-4)) size 20 color "#ffedbb" outlines [(2,"#101923",0,0)] xpos (map_x + 99) ypos (rect[1] - 40)
             if dg_rpg_state["place"] == slug:
                 $ map_hero = dg_map_npc_icon("hero")
                 if map_hero is not None:
                     add map_hero xpos (map_x - 21) ypos (rect[1] + rect[3] - 4)
     else:
-        add Solid("#142d31")
-        frame:
-            background Solid("#1d3c41") padding (40, 32)
-            align (.5, .5) xsize 1250
-            vbox:
-                spacing 20
-                text u"Нужна классическая карта лагеря" style "dg_rpg_heading"
-                text u"Укажи установленную 7ДЛ: CE через install.ps1 -WorkshopDir или подключи набор gen_assets через -AssetsDir. Все места доступны через поиск." style "dg_rpg_body"
-                textbutton u"Открыть список мест" style "dg_rpg_main_button" action Return(("places", None))
+        add DgNextDiagram()
+        for slug, map_x, map_y in dg_map.SCHEMATIC:
+            $ map_people = dg_live.get(slug, [])
+            textbutton dg_rpg.PLACE_NAMES[slug]:
+                style "dg_rpg_tab" xpos (map_x-133) ypos (map_y-30) xsize 266 ysize 60 text_size 23 padding (8,10)
+                background dg_camp_button_surface("#132d3d","#558886")
+                hover_background dg_camp_button_surface("#29605d","#9bdbb7")
+                selected_background dg_camp_button_surface("#695333","#f2ca89")
+                selected (dg_rpg_state["place"]==slug)
+                sensitive (not dg_rpg_state["finished"])
+                hovered SetScreenVariable("dg_map_hover",slug)
+                unhovered SetScreenVariable("dg_map_hover",None)
+                action Return(("go",slug))
+            for idx, pair in enumerate(map_people[:4]):
+                $ marker_x, marker_y = map_x-82+42*idx, map_y-78
+                frame:
+                    background dg_camp_button_surface("#17474a","#94cfb2")
+                    xpos marker_x ypos marker_y xsize 38 ysize 38 padding (1,1)
+                    at dg_next_glide(dg_map.displacement(dg_next_prev,pair[0],marker_x,marker_y))
+                    text pair[1][:2] size 18 outlines [] color "#edffef" align (.5,.5)
+            if len(map_people)>4:
+                text (u"+%d" % (len(map_people)-4)) xpos (map_x+90) ypos (map_y-74) style "dg_rpg_hint"
+        text (u"Ты здесь · "+dg_rpg.PLACE_NAMES[dg_rpg_state["place"]]) xpos 64 ypos 970 style "dg_rpg_heading" size 30
+        text u"На схеме показаны основные места. Полный список — в поиске." xpos 64 ypos 1020 style "dg_rpg_hint"
     # Compact controls leave the original map at its native 1920x1080 size.
     frame:
         background Solid("#12272bc9") padding (18, 12)
@@ -1493,6 +1566,9 @@ screen dg_rpg_map:
             spacing 8
             text dg_rpg.camp_time(dg_rpg_state) style "dg_rpg_body" size 25
             textbutton u"Кто где" style "dg_camp_nav" action Return(("people", None))
+            if dg_next.open_day(dg_rpg_state):
+                textbutton u"Подождать 5 мин" style "dg_camp_nav" sensitive (dg_clock.minute(dg_rpg_state) < 1435) action Return(("step", None))
+                textbutton u"План дня" style "dg_camp_nav" action Return(("planner", None))
             if dg_rpg_state.get("housing"):
                 textbutton (u"Мой домик №%d" % int(dg_rpg_state["housing"]["cabin"].split("_")[1])) style "dg_camp_nav" action Return(("go",dg_rpg_state["housing"]["cabin"]))
     hbox:
@@ -1502,11 +1578,11 @@ screen dg_rpg_map:
     if dg_map_hover in dg_rpg.PLACE_NAMES:
         frame:
             background Solid("#12272be8") padding (20, 14)
-            xpos 980 ypos 938 xsize 880 ysize 118
+            xpos 980 ypos 1058 yanchor 1.0 xsize 880
             vbox:
                 spacing 8
                 text dg_rpg.PLACE_NAMES[dg_map_hover] style "dg_rpg_body" color "#ffe0a2"
-                $ hover_people = dg_rpg.at_place(dg_rpg_state, dg_map_hover)
+                $ hover_people = dg_live.get(dg_map_hover, [])
                 text (u"Здесь: " + u", ".join(name for who, name in hover_people) if hover_people else u"Никого из знакомых поблизости") style "dg_rpg_hint" xmaximum 820
                 if dg_world.event_at(dg_rpg_state, dg_map_hover) or dg_social.incident_at(dg_rpg_state, dg_map_hover):
                     text u"Здесь происходит событие" style "dg_rpg_hint" color "#ffe0a2"
@@ -1565,7 +1641,7 @@ screen dg_rpg_places:
     default place_query = u""
     add Solid("#0b2029")
     text u"Куда пойдём?" style "dg_rpg_heading" xpos 80 ypos 54
-    text u"Найди место по названию. Переход не расходует время." style "dg_rpg_hint" xpos 80 ypos 116
+    text (u"Найди место по названию. Переход в другое место занимает 5 минут." if dg_camp.enabled(dg_rpg_state) else u"Найди место по названию. Переход не расходует время.") style "dg_rpg_hint" xpos 80 ypos 116
     frame:
         background Solid("#193840") xpos 80 ypos 174 xsize 1760 ysize 84 padding (20, 16)
         input:
@@ -1946,6 +2022,8 @@ screen dg_rpg_hub(initial_show=True):
         timer 2.5 action SetScreenVariable("hide_hint",False)
     key "h" action [ToggleScreenVariable("show_interface"),SetScreenVariable("hide_hint",not getattr(persistent,"dg_hide_hint_seen",False)),SetField(persistent,"dg_hide_hint_seen",True)]
     key "m" action Return(("map",None))
+    if shift_open:
+        key "p" action Return(("planner","day"))
     key "j" action Return(("journal",None))
     key "K_ESCAPE" action Return(("controls",None))
 
@@ -1994,6 +2072,7 @@ screen dg_rpg_controls(initial_tab="story"):
                         textbutton u"Итоги смены" style "dg_note_main" action Return(("finale", None))
                     else:
                         text u"Что ты сделаешь?" style "dg_note_heading"
+                        textbutton u"План дня · дела и расследования   P" style "dg_note_button" action Return(("planner","day"))
                         text u"Опиши поступок своими словами или обратись к тому, кто рядом." style "dg_note_body"
                         textbutton u"Написать своё действие" style "dg_note_main" action Return(("hybrid", None)) sensitive dg_rpg_state["energy"] >= 4
                         if dg_rpg_state["energy"] < 4:
@@ -2026,6 +2105,7 @@ screen dg_rpg_controls(initial_tab="story"):
                         text u"Смена окончена. История сохранена в дневнике." style "dg_note_body"
                 else:
                     text u"Настройки истории" style "dg_note_heading"
+                    textbutton u"Характеры персонажей" style "dg_note_button" action Return(("planner","cast"))
                     if dg_rpg_state.get("source") == "bkrr:mi":
                         text u"Ориентир: БКРР · Мику, музыка и лагерное лето" style "dg_note_body"
                     else:
@@ -3211,6 +3291,9 @@ label dg_rpg_loop:
         call screen dg_rpg_controls(dg_initial_tab)
         $ dg_rpg_cmd, dg_rpg_value = dg_presentation.command(_return,"noop")
 label dg_rpg_dispatch:
+    if dg_rpg_cmd == "planner":
+        $ dg_next_tab = dg_rpg_value
+        jump dg_next_board_label
     if dg_rpg_cmd in ("music_door", "cabin_door"):
         $ dg_rpg_apply(dg_rpg_cmd,dg_rpg_value)
         jump dg_rpg_loop
@@ -3326,6 +3409,7 @@ label dg_rpg_dispatch:
             $ dg_rpg_apply("adult_mode", False)
         jump dg_rpg_loop
     if dg_rpg_cmd == "map":
+        $ dg_next_prev = None
         $ dg_map_result = ("map", None)
         while isinstance(dg_map_result, tuple) and len(dg_map_result) == 2 and dg_map_result[0] in ("map", "places", "cabins", "people"):
             if dg_map_result[0] == "places":
@@ -3336,7 +3420,17 @@ label dg_rpg_dispatch:
                 call screen dg_rpg_cabins(dg_map_result[1])
             else:
                 call screen dg_rpg_map
-            $ dg_map_result = _return
+            $ dg_map_result = dg_presentation.command(_return,"close")
+            $ dg_next_prev = None
+            if dg_map_result[0] == "step":
+                $ dg_next_prev = (dg_map.marker_positions if renpy.loadable(dg_rpg_map_asset("map_bg.jpg")) else dg_map.schematic_markers)(dg_map.live_positions(dg_rpg_state))
+                $ dg_step_ok = dg_next_change("wait",5)
+                if dg_visits.current(dg_rpg_state) and not dg_visits.current(dg_rpg_state)["seen"]:
+                    jump dg_rpg_loop
+                $ dg_map_result = ("map", None)
+            elif dg_map_result[0] == "planner":
+                $ dg_next_tab = "day"
+                jump dg_next_board_label
         if isinstance(dg_map_result, tuple) and len(dg_map_result) == 2 and dg_map_result[0] == "go" and dg_map_result[1] in dg_rpg.PLACE_NAMES:
             $ dg_rpg_apply("move", dg_map_result[1])
             if dg_world.event_at(dg_rpg_state, dg_rpg_state["place"]):
@@ -4269,3 +4363,350 @@ label dg_rpg_card_table_label:
     $ dg_rpg_state=dg_turn.finish(dg_rpg_root(),dg_rpg_pending_turn,dg_hybrid.fingerprint(dg_rpg_pending_turn['state']),dg_card_text)
     $ dg_rpg_pending_turn=None
     jump dg_rpg_card_table_label
+
+# Sandbox Next. Only Return actions leave a screen. Edits are applied by the label.
+default dg_next_tab = "day"
+default dg_next_who = None
+
+screen dg_next_board(tab, actor=None):
+    modal True
+    key "rollback" action NullAction()
+    key "rollforward" action NullAction()
+    key "K_ESCAPE" action Return(("back",None))
+    default dials = (0,0,0)
+    $ ns = dg_rpg_state
+    $ nr = dg_next.data(ns)
+    $ now = dg_clock.minute(ns)
+    $ citizens = dg_next.names(ns)
+    $ selected_actor = actor if actor in dict(citizens) else citizens[0][0]
+    add dg_rpg_bg()
+    add Solid("#091520ed")
+    frame:
+        background Solid("#142532")
+        xpos 60 ypos 52 xsize 428 ysize 976 padding (30,32)
+        vbox:
+            spacing 18 xsize 368
+            text u"Моя смена" style "dg_rpg_heading"
+            text dg_rpg.camp_time(ns) style "dg_rpg_hint"
+            text (dg_rpg.PLACE_NAMES[ns["place"]]+u"  ·  сил %d" % ns["energy"]) style "dg_rpg_body" size 24
+            null height 20
+            for key_id, caption in (("day",u"План дня"),("team",u"Вместе"),("case",u"Тихий эфир"),("story",u"Мой сюжет"),("cast",u"Характеры")):
+                textbutton caption style "dg_rpg_button" selected (key_id == tab) action Return(("tab",key_id))
+            null height 14
+            if nr.get("last_roll"):
+                $ check = nr["last_roll"]
+                text (u"День %d · последняя проверка" % check["day"]) style "dg_rpg_hint" size 21
+                text (dict(dg_next.STATS)[check["stat"]]+u"  ·  %d + %d / 6" % (check["die"],check["bonus"])) style "dg_rpg_body" size 23
+                text (u"Успех" if check["ok"] else u"Неудача") style "dg_rpg_hint" color ("#65D8D0" if check["ok"] else "#F5BC98")
+    textbutton u"Вернуться в лагерь" style "dg_rpg_tab" xpos 90 ypos 912 xsize 368 action Return(("back",None))
+    viewport:
+        xpos 540 ypos 72 xsize 1310 ysize 930
+        mousewheel True draggable True scrollbars "vertical"
+        vscrollbar_xsize 12
+        vscrollbar_base_bar Solid("#182c3a")
+        vscrollbar_thumb Solid("#71b7b2")
+        vscrollbar_unscrollable "hide"
+        side_spacing 18
+        vbox:
+            spacing 18 xsize 1240
+            if tab == "cast":
+                text u"Характеры персонажей" style "dg_rpg_heading"
+                text u"Карточки хранятся в сохранении смены. Если включить отправку, ChatGPT получит описание собеседника. Для групповой сцены без выбранного собеседника могут уйти карточки всех присутствующих." style "dg_rpg_hint"
+                textbutton (u"Применять в ChatGPT  ·  да" if dg_next.enabled(ns) else u"Применять в ChatGPT  ·  нет") style "dg_rpg_button" selected dg_next.enabled(ns) action Return(("toggle",None))
+                grid 4 3:
+                    spacing 8
+                    for code, full_name in citizens:
+                        textbutton full_name style "dg_rpg_tab" xsize 298 ysize 58 text_size 21 padding (8,8) selected (code==selected_actor) action Return(("actor",code))
+                    for empty_cell in range(12-len(citizens)):
+                        null width 298 height 58
+                $ personal = dg_next.profile(ns,selected_actor)
+                text dg_rpg.NPC_NAMES[selected_actor] style "dg_rpg_heading" size 34
+                for field_key, field_title in dg_next.FIELDS:
+                    text field_title style "dg_rpg_hint"
+                    textbutton dg_literal(personal.get(field_key,u"Задать описание…")) style "dg_rpg_button" text_size 24 action Return(("edit",(selected_actor,field_key,field_title,personal.get(field_key,u""))))
+                if personal and dg_adult.validate_action(ns,u" ".join(personal.values()),selected_actor):
+                    text u"Эта карточка не отправляется из-за ограничений текущего режима." style "dg_rpg_hint" color "#f5bc98"
+                if selected_actor in dg_next.PEERS:
+                    text u"Частота предложений совместных дел · действует локально" style "dg_rpg_hint"
+                    hbox:
+                        spacing 14
+                        for freq_id, freq_text in dg_next.FREQUENCIES:
+                            textbutton freq_text style "dg_rpg_tab" xsize 350 selected (dg_next.frequency(ns,selected_actor)==freq_id) action Return(("frequency",(selected_actor,freq_id)))
+                if personal or dg_next.frequency(ns,selected_actor)!=1:
+                    textbutton u"Сбросить карточку…" style "dg_rpg_tab" xsize 405 action Return(("confirm_reset",selected_actor))
+            elif not dg_next.open_day(ns):
+                text u"План смены" style "dg_rpg_heading"
+                if ns["finished"]:
+                    text u"Смена завершена." style "dg_rpg_body"
+                elif not dg_camp.enabled(ns):
+                    text u"Для этой смены нужны поминутные часы. Включи их в настройках истории." style "dg_rpg_body"
+                else:
+                    text u"Сначала заверши знакомство с лагерем." style "dg_rpg_body"
+                    for intro_row in dg_next.routines(ns):
+                        if intro_row["key"]=="arrival":
+                            textbutton (intro_row["title"]+u" · "+dg_rpg.PLACE_NAMES[intro_row["place"]]) style "dg_rpg_main_button" action Return(("camp_do","arrival") if intro_row["ready"] else ("go",intro_row["place"]))
+            elif tab == "day":
+                text u"Сегодня в лагере" style "dg_rpg_heading"
+                text (u"Переход между местами занимает 5 минут. Ожидание двигает часы для всех.") style "dg_rpg_hint"
+                hbox:
+                    spacing 12
+                    for amount in (5,15,30):
+                        textbutton (u"Ждать %d мин" % amount) style "dg_rpg_tab" xsize 286 sensitive (now+amount<1440) action Return(("wait",amount))
+                    textbutton u"Открыть карту" style "dg_rpg_tab" xsize 312 action Return(("map",None))
+                $ upcoming = dg_next.calendar(ns)
+                for ev in upcoming:
+                    frame:
+                        background Solid("#193440") padding (22,20) xfill True
+                        vbox:
+                            spacing 12 xsize 1170
+                            text (ev["period"]+u"  ·  "+dg_rpg.PLACE_NAMES[ev["place"]]) style "dg_rpg_hint" color "#65D8D0"
+                            text ev["title"] style "dg_rpg_body"
+                            if ev["status"]=="here":
+                                textbutton (u"Участвовать · %d мин" % ev["minutes"]) style "dg_rpg_main_button" action Return(("camp_do","cards:start") if ev["key"]=="event:cards" else ("camp_do",ev["key"]))
+                            elif ev["status"] in ("later","active") and ev["place"]!=ns["place"]:
+                                textbutton (u"Перейти заранее" if ev["status"]=="later" else u"Перейти к событию") style "dg_rpg_button" sensitive (now+5<ev["end"]) action Return(("go",ev["place"]))
+                            else:
+                                text ({"locked":u"Недоступно","past":u"Завершилось","done":u"Ты уже участвовал","later":u"Скоро начнётся","active":u"Ожидаем участников"}.get(ev["status"],u"")) style "dg_rpg_hint"
+                if not upcoming:
+                    text u"На сегодня общих мероприятий нет." style "dg_rpg_body"
+                text u"Повседневные дела" style "dg_rpg_heading" size 34
+                for task in dg_next.routines(ns):
+                    textbutton (task["title"]+u"  ·  "+dg_rpg.PLACE_NAMES[task["place"]]+u"  ·  %d мин" % task["minutes"]) style "dg_rpg_button" text_size 25 sensitive (task["ready"] or task["place"]!=ns["place"]) action Return(("camp_do",task["key"]) if task["ready"] else ("go",task["place"]))
+                textbutton u"Все занятия лагеря" style "dg_rpg_button" action Return(("camp",None))
+            elif tab=="team":
+                text u"Совместное дело" style "dg_rpg_heading"
+                $ invitation = dg_next.offer(ns)
+                if invitation:
+                    $ contact = invitation["who"]
+                    text (dg_rpg.NPC_NAMES[contact]+u"  ·  "+dg_rpg.PLACE_NAMES[invitation["place"]]) style "dg_rpg_hint" color "#65D8D0"
+                    text invitation["task"][0] style "dg_rpg_body" size 34
+                    if invitation["place"]!=ns["place"]:
+                        textbutton u"Перейти к месту встречи" style "dg_rpg_main_button" action Return(("go",invitation["place"]))
+                    else:
+                        text u"Проверка D10 · нужно 6 с учётом навыка. Одна попытка в день, 20 минут и 5 сил." style "dg_rpg_hint"
+                        for idx, stat_row in enumerate(dg_next.STATS):
+                            textbutton (invitation["task"][idx+1]+u"  ·  "+stat_row[1]+u" +%d" % dg_next.bonus(ns,stat_row[0])) style "dg_rpg_button" sensitive (ns["energy"]>=5) action Return(("episode",("help",(contact,stat_row[0]))))
+                        textbutton u"Сначала поговорить" style "dg_rpg_button" sensitive (ns["energy"]>=6) action Return(("hybrid_npc",contact))
+                elif nr.get("help_day")==ns["day"]:
+                    text u"Сегодня вы уже занимались общим делом. Завтра появится новая возможность." style "dg_rpg_body"
+                else:
+                    text u"После обходного листа и выбора кружка загляни сюда с третьего дня, между 09:30 и 21:00. Нужен знакомый, у которого есть силы и время. Вкладка «Характеры» позволяет настроить частоту предложений." style "dg_rpg_body"
+                text u"Рядом с тобой" style "dg_rpg_heading" size 34
+                for person_id, person_name in dg_rpg.at_place(ns):
+                    textbutton (person_name+u"  ·  поговорить") style "dg_rpg_button" sensitive (ns["energy"]>=6) action Return(("hybrid_npc",person_id))
+                textbutton u"Найти человека на карте" style "dg_rpg_button" action Return(("map",None))
+            elif tab=="case":
+                text u"Тихий эфир" style "dg_rpg_heading"
+                text u"Из радиорубки несколько вечеров подряд слышен короткий сигнал. В трёх местах остались отметки настройки приёмника." style "dg_rpg_body"
+                for lead_index, lead in enumerate(dg_next.evidence(ns)):
+                    text (lead[1]+u"  ·  "+dg_rpg.PLACE_NAMES[lead[0]]) style "dg_rpg_hint" color "#65D8D0"
+                    if lead[2]:
+                        text lead[2] style "dg_rpg_body"
+                    elif ns["place"]==lead[0]:
+                        textbutton u"Осмотреть · 10 мин, 2 силы" style "dg_rpg_main_button" sensitive (ns["energy"]>=2 and now<1430) action Return(("episode",("lead",lead_index)))
+                    else:
+                        textbutton u"Перейти" style "dg_rpg_tab" action Return(("go",lead[0]))
+                if nr.get("closed"):
+                    text u"Дело закрыто. Источник сигнала — таймер проверки линии." style "dg_rpg_body" color "#ffe0a2"
+                elif len(nr.get("evidence",[]))==3:
+                    if ns["place"]!="radio":
+                        textbutton u"Перейти в радиорубку" style "dg_rpg_main_button" action Return(("go","radio"))
+                    elif not nr.get("signal"):
+                        text u"Настройка приёмника" style "dg_rpg_heading" size 33
+                        hbox:
+                            spacing 30
+                            for wheel in range(3):
+                                hbox:
+                                    spacing 14
+                                    textbutton u"−" style "dg_rpg_tab" xsize 82 action SetScreenVariable("dials",dg_next.step_dial(dials,wheel,-1))
+                                    text (u"%d" % dials[wheel]) style "dg_rpg_heading" yalign .5
+                                    textbutton u"+" style "dg_rpg_tab" xsize 82 action SetScreenVariable("dials",dg_next.step_dial(dials,wheel,1))
+                        textbutton u"Проверить · 5 мин, 1 сила" style "dg_rpg_main_button" sensitive (ns["energy"]>=1 and now<1435) action Return(("episode",("tune",dials)))
+                    else:
+                        text u"У отметки в журнале написано «автопроверка». На пульте мигает индикатор таймера. Как проверить версию?" style "dg_rpg_body"
+                        textbutton u"Искать отправителя · 10 мин, 2 силы" style "dg_rpg_button" sensitive (ns["energy"]>=2 and now<1430) action Return(("episode",("solve","sender")))
+                        textbutton u"Сверить таймер с журналом · 10 мин, 2 силы" style "dg_rpg_button" sensitive (ns["energy"]>=2 and now<1430) action Return(("episode",("solve","timer")))
+            elif tab=="story":
+                text u"Мой сюжет" style "dg_rpg_heading"
+                text u"С включённым ИИ замысел и результат каждого шага передаются в ChatGPT для описания сцены." style "dg_rpg_hint"
+                $ tale = nr.get("story")
+                if tale:
+                    text dg_literal(tale["title"]) style "dg_rpg_body" size 34 color "#ffe0a2"
+                    text dg_literal(tale["premise"]) style "dg_rpg_body"
+                    text (dg_rpg.PLACE_NAMES[tale["place"]]+u"  ·  "+dg_rpg.NPC_NAMES.get(tale["who"],u"Самостоятельно")+u"  ·  "+dict(dg_next.STATS)[tale["stat"]]) style "dg_rpg_hint"
+                    if tale["stage"]=="done":
+                        text u"Дело завершено." style "dg_rpg_body" color "#65D8D0"
+                    elif tale["place"]!=ns["place"] and tale["who"] and ns["place"] in dg_next.PLACES and dg_rpg.where_is(ns,tale["who"])==ns["place"]:
+                        textbutton u"Перенести дело сюда, пока напарник рядом" style "dg_rpg_main_button" action Return(("relocate",None))
+                        textbutton u"Отправиться на исходное место" style "dg_rpg_button" action Return(("go",tale["place"]))
+                    elif tale["place"]!=ns["place"]:
+                        textbutton u"Отправиться на место" style "dg_rpg_main_button" action Return(("go",tale["place"]))
+                    elif tale["who"] and dg_rpg.where_is(ns,tale["who"])!=ns["place"]:
+                        text u"Напарника пока нет. Можно дождаться встречи или начать другой сюжет." style "dg_rpg_body"
+                        textbutton u"Подождать 15 минут" style "dg_rpg_tab" xsize 410 sensitive (now<1425) action Return(("wait",15))
+                    else:
+                        $ tale_action = dg_next.story_action(tale)
+                        textbutton tale_action[1] style "dg_rpg_main_button" sensitive (now+tale_action[2]<1440 and ns["energy"]>=tale_action[3]) action Return(("episode",(tale_action[0],None)))
+                    textbutton (u"В архив" if tale["stage"]=="done" else u"Прервать и убрать в архив…") style "dg_rpg_button" action Return(("confirm_archive",None))
+                else:
+                    text u"Задай цель и место, выбери участника и навык. Проверку можно пройти сразу или закончить дело после дополнительной подготовки." style "dg_rpg_body"
+                    textbutton u"Создать сюжет" style "dg_rpg_main_button" action Return(("new_story",None))
+                for old in nr.get("stories",[])[::-1]:
+                    text dg_literal((u"День %d  ·  " % old["day"])+old["title"]+(u"  ·  завершено" if old["stage"]=="done" else u"  ·  прервано")) style "dg_rpg_hint"
+
+screen dg_next_edit(caption, initial, cap, allow_empty):
+    modal True
+    default draft = initial
+    key "K_ESCAPE" action Return(("cancel",None))
+    key "rollback" action NullAction()
+    key "rollforward" action NullAction()
+    add Solid("#0e202e")
+    frame:
+        background Solid("#172f3f") align (.5,.5) xsize 1490 padding (50,42)
+        vbox:
+            spacing 25 xsize 1390
+            text caption style "dg_rpg_heading"
+            frame:
+                background Solid("#091822") xsize 1370 ysize 350 padding (24,20)
+                viewport:
+                    xsize 1320 ysize 300 mousewheel True scrollbars "vertical"
+                    viewport_xfill True
+                    vscrollbar_xsize 12
+                    vscrollbar_base_bar Solid("#182c3a")
+                    vscrollbar_thumb Solid("#71b7b2")
+                    vscrollbar_unscrollable "hide"
+                    side_spacing 18
+                    input:
+                        copypaste True
+                        value ScreenVariableInputValue("draft")
+                        style "dg_note_input"
+                        length cap xmaximum 1260 default_focus True
+            text (u"%d / %d · Без квадратных и фигурных скобок." % (len(draft),cap)) style "dg_rpg_hint"
+            if allow_empty:
+                text u"Оставь поле пустым, чтобы вернуть обычное поведение." style "dg_rpg_hint"
+            hbox:
+                spacing 20
+                textbutton u"Применить" style "dg_rpg_main_button" xsize 380 sensitive (dg_next.allowed(draft,cap) and (allow_empty or bool(draft.strip()))) action Return(("save",draft.strip()))
+                textbutton u"Отмена" style "dg_rpg_tab" action Return(("cancel",None))
+
+screen dg_next_setup(title_value, premise_value):
+    modal True
+    key "K_ESCAPE" action Return(("cancel",None))
+    key "rollback" action NullAction()
+    key "rollforward" action NullAction()
+    default choice_place = dg_rpg_state["place"] if dg_rpg_state["place"] in dg_next.PLACES else "square"
+    default partner = None
+    default skill_id = "curiosity"
+    add Solid("#0c1c2a")
+    text u"Мой сюжет" style "dg_rpg_heading" xpos 120 ypos 62
+    viewport:
+        xpos 120 ypos 146 xsize 1680 ysize 720
+        mousewheel True scrollbars "vertical" draggable True
+        viewport_xfill True
+        vscrollbar_xsize 14
+        vscrollbar_base_bar Solid("#152f40")
+        vscrollbar_thumb Solid("#65b9ae")
+        vscrollbar_unscrollable "hide"
+        side_spacing 16
+        vbox:
+            spacing 18 xsize 1600
+            text dg_literal(title_value) style "dg_rpg_body" size 34 color "#ffe0a2"
+            text dg_literal(premise_value) style "dg_rpg_body"
+            text u"Где начнётся история" style "dg_rpg_hint"
+            grid 5 2:
+                spacing 10
+                for loc_id in dg_next.PLACES:
+                    textbutton dg_rpg.PLACE_NAMES[loc_id] style "dg_rpg_tab" xsize 302 ysize 68 text_size 23 padding (8,8) selected (choice_place==loc_id) action SetScreenVariable("choice_place",loc_id)
+            text u"Напарник из числа знакомых должен быть на месте во время каждого шага." style "dg_rpg_hint"
+            vbox:
+                spacing 7
+                textbutton u"Самостоятельно" style "dg_rpg_tab" xsize 510 selected (partner is None) action SetScreenVariable("partner",None)
+                for person_id, name_value in dg_next.names(dg_rpg_state):
+                    if person_id in dg_rpg_state["met"]:
+                        textbutton name_value style "dg_rpg_tab" xsize 510 selected (partner==person_id) action SetScreenVariable("partner",person_id)
+            text u"Навык для проверки D10 · порог 6" style "dg_rpg_hint"
+            hbox:
+                spacing 14
+                for stat_id, stat_name in dg_next.STATS:
+                    textbutton (stat_name+u" +%d" % dg_next.bonus(dg_rpg_state,stat_id)) style "dg_rpg_tab" xsize 440 selected (skill_id==stat_id) action SetScreenVariable("skill_id",stat_id)
+    hbox:
+        xpos 120 ypos 910 spacing 20
+        textbutton u"Создать" style "dg_rpg_main_button" xsize 380 action Return(("create",(title_value,premise_value,choice_place,partner,skill_id)))
+        textbutton u"Отмена" style "dg_rpg_tab" action Return(("cancel",None))
+
+label dg_next_board_label:
+    call screen dg_next_board(dg_next_tab,dg_next_who)
+    $ dg_nb_cmd,dg_nb_val = dg_presentation.command(_return,"back")
+    if dg_nb_cmd == "tab":
+        $ dg_next_tab = dg_nb_val
+        jump dg_next_board_label
+    if dg_nb_cmd == "actor":
+        $ dg_next_who = dg_nb_val
+        jump dg_next_board_label
+    if dg_nb_cmd == "edit":
+        call screen dg_next_edit(dg_nb_val[2],dg_nb_val[3],220,True)
+        $ dg_nb_edit,dg_nb_text = dg_presentation.command(_return,"cancel")
+        if dg_nb_edit=="save":
+            $ dg_nb_ok = dg_next_change("profile",(dg_nb_val[0],dg_nb_val[1],dg_nb_text))
+        jump dg_next_board_label
+    if dg_nb_cmd == "new_story":
+        call screen dg_next_edit(u"Название сюжета",u"",55,False)
+        $ dg_nb_edit,dg_nb_title = dg_presentation.command(_return,"cancel")
+        if dg_nb_edit!="save":
+            jump dg_next_board_label
+        call screen dg_next_edit(u"Чего ты хочешь добиться?",u"",220,False)
+        $ dg_nb_edit,dg_nb_goal = dg_presentation.command(_return,"cancel")
+        if dg_nb_edit!="save":
+            jump dg_next_board_label
+        call screen dg_next_setup(dg_nb_title,dg_nb_goal)
+        $ dg_nb_edit,dg_nb_story = dg_presentation.command(_return,"cancel")
+        if dg_nb_edit=="create":
+            $ dg_nb_ok = dg_next_change("create",dg_nb_story)
+        jump dg_next_board_label
+    if dg_nb_cmd == "confirm_reset":
+        menu (screen="dg_rpg_choice"):
+            "Сбросить все поля выбранного персонажа в этой смене":
+                $ dg_nb_ok = dg_next_change("reset",dg_nb_val)
+            "Оставить как есть":
+                pass
+        jump dg_next_board_label
+    if dg_nb_cmd == "confirm_archive":
+        menu (screen="dg_rpg_choice"):
+            "Убрать сюжет в архив без возможности продолжить":
+                $ dg_nb_ok = dg_next_change("archive")
+            "Отмена":
+                pass
+        jump dg_next_board_label
+    if dg_nb_cmd == "episode":
+        $ dg_nb_ok = dg_next_change("episode",dg_nb_val)
+        if dg_nb_ok:
+            call dg_rpg_vn_scene(dg_next_result["text"],False,dg_next_result["who"],"next:"+dg_hybrid.fingerprint(dg_rpg_state)) from dg_return_next_episode
+            if _return!="shown" or dg_rpg_pending_turn is not None:
+                jump dg_rpg_loop
+        jump dg_next_resume
+    if dg_nb_cmd in ("toggle","wait","relocate","frequency"):
+        $ dg_nb_ok = dg_next_change(dg_nb_cmd,dg_nb_val)
+        jump dg_next_resume
+    if dg_nb_cmd=="go" and dg_nb_val in dg_rpg.PLACE_NAMES:
+        $ dg_rpg_apply("move",dg_nb_val)
+        if dg_rpg_state["finished"]:
+            jump dg_rpg_loop
+        if dg_world.event_at(dg_rpg_state,dg_rpg_state["place"]):
+            jump dg_rpg_world_label
+        jump dg_next_resume
+    if dg_nb_cmd == "camp_do" and dg_nb_val == "cards:start":
+        $ dg_rpg_apply("camp","cards:start")
+        call dg_rpg_vn_scene(dg_rpg_last_camp["text"],False,"el","cards:"+dg_hybrid.fingerprint(dg_rpg_state)) from dg_return_next_cards
+        if _return == "shown":
+            jump dg_rpg_card_table_label
+        jump dg_rpg_loop
+    if dg_nb_cmd in ("camp","camp_do","map","hybrid_npc"):
+        $ dg_rpg_cmd,dg_rpg_value = dg_nb_cmd,dg_nb_val
+        jump dg_rpg_dispatch
+    jump dg_rpg_loop
+
+label dg_next_resume:
+    $ dg_nb_visit = dg_visits.current(dg_rpg_state)
+    if dg_rpg_state["finished"] or (dg_nb_visit and not dg_nb_visit["seen"]):
+        jump dg_rpg_loop
+    jump dg_next_board_label
