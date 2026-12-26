@@ -17,6 +17,7 @@ from unittest.mock import Mock,patch
 ROOT=Path(__file__).resolve().parents[1]
 BRIDGE=ROOT/'ses_bridge'
 sys.path.insert(0,str(ROOT/'don_gen'))
+sys.path.insert(0,str(BRIDGE))
 
 def module(name):
     spec=importlib.util.spec_from_file_location('test_dgsc_'+name,BRIDGE/(name+'.py'))
@@ -58,7 +59,7 @@ class BridgeTests(unittest.TestCase):
         self.store._ai_character_enabled=lambda c:c in self.store._AI_CHAR_INFO
         self.store._ai_personality=lambda c,default='':'original'
         link._store=self.store
-        link.state.update(profiles={},paused=False,preferred='',models=[])
+        link.state.update(profiles={},paused=False,preferred='',models=[],usage={},economy=False,background_model='')
         link.state.update(auth=True,source='off',last='',count=0,failed=0)
         self.job=dict(op='generate',source='off',payload=payload(),actor='el',day=3)
 
@@ -190,6 +191,105 @@ class BridgeTests(unittest.TestCase):
         self.assertEqual(sent['model'],'gpt-4')
         self.assertFalse(sent['tools'])
         self.assertNotIn('old-provider',str(body))
+
+    def test_economy_routing_and_usage(self):
+        link.state.update(background_model='gpt-small',preferred='gpt-large',economy=True)
+        def invoke(job,t):
+            return dict(ok=True,content=SCENE,usage=dict(input_tokens=800,output_tokens=200,total_tokens=1000,cached_tokens=500))
+        with patch.object(link,'_invoke',side_effect=invoke) as inv:
+            link.portal(json.dumps(payload()))
+            self.assertEqual(inv.call_args.args[0]['model'],'gpt-small')
+            link._request=lambda c:link.portal(json.dumps(payload()))
+            link.request('mi')
+            self.assertEqual(inv.call_args.args[0]['model'],'gpt-large')
+            self.assertTrue(inv.call_args.args[0]['economy'])
+            self.assertEqual(link.state['usage']['Диалоги']['cached_tokens'],500)
+            self.assertEqual(link.state['usage']['Фон и прочее']['total_tokens'],1000)
+        self.job['economy']=True
+        def generate(*args,**kwargs):
+            kwargs['trace']['response']={'usage':{'input_tokens':42,'output_tokens':10,'total_tokens':52,'input_tokens_details':{'cached_tokens':16}}}
+            return SCENE
+        self.client.generate.side_effect=generate
+        result=worker.run(self.job,self.game,self.tmp,self.client)
+        self.assertEqual(result['usage']['total_tokens'],52)
+        self.assertEqual(result['usage']['cached_tokens'],16)
+        self.assertIn('экономно',self.client.generate.call_args.args[0])
+
+    def test_study_preserves_manual_fields(self):
+        link.save_field('mi','nature','manual')
+        link.save_field('mi','source','bkrr')
+        self.client.generate.return_value=json.dumps(dict(nature='new',voice='brief',drive='curious'))
+        def invoke(job,t):
+            with patch.object(worker,'references',return_value=['abstract test utterance one','abstract test utterance two']):
+                return worker.run(job,self.game,self.tmp,self.client)
+        with patch.object(link,'_invoke',side_effect=invoke):
+            link.study_source('mi')
+        self.assertEqual(link.profile('mi')['nature'],'manual')
+        self.assertEqual(link.profile('mi')['voice'],'brief')
+        self.assertEqual(link.profile('mi')['mode'],'off')
+        self.client.generate.assert_called_once()
+
+    def test_shift_agenda_and_backup(self):
+        world=link.dg_ses_world
+        snap={'world_state':{'day':3},'daily_memory':{}}
+        save=self.tmp/'ailive-1.json'
+        self.store._ai_wm_custom=lambda:False
+        self.store._ai_weave_days=lambda plan:(1,3,7)
+        self.store._AI_SCHEDULE={(2,2):'camp_activity'}
+        self.store._ai_locations=lambda:{'bg int_dining_hall_people':{}}
+        self.store._ai_sched_make_plan=lambda day:{'mi':{'src':'default','slots':[{'loc':'test','act':'rest'} for i in range(8)]},'el':{'src':'status:injured','slots':[{} for i in range(8)]}}
+        self.store._ai_snapshot_data=lambda:snap
+        self.store._ai_save_path=lambda slot:str(save)
+        self.store._ai_write_json_save=lambda slot:False
+        self.store._ai_read_json_save=lambda slot:None
+        self.store._ai_jsonclean=lambda data:data
+        world.install(self.store)
+        world.configure('days',21)
+        self.assertEqual(self.store._AI_SHIFT_DAYS,21)
+        self.assertEqual(self.store._AI_SCHEDULE.get((9,2)),'camp_activity')
+        self.assertIsNone(self.store._AI_SCHEDULE.get((23,2)))
+        self.assertEqual(self.store._ai_weave_days({}),(1,8,21))
+        self.assertEqual(self.store._ai_sched_make_plan(3)['mi']['slots'][1]['loc'],'test')
+        world.configure('agenda',None)
+        plan=self.store._ai_sched_make_plan(4)
+        self.assertEqual(plan['mi']['slots'][1]['loc'],'bg int_dining_hall_people')
+        self.assertEqual(plan['el']['slots'][1],{})
+        self.assertEqual(world.agenda_delta(3,539,541),[(540,'Завтрак')])
+        self.assertTrue(self.store._ai_write_json_save('slot'))
+        snap['world_state']['day']=4
+        self.assertTrue(self.store._ai_write_json_save('slot'))
+        self.assertEqual(json.loads(save.read_text())['world_state']['day'],4)
+        bak=Path(str(save)+'.bak')
+        self.assertEqual(json.loads(bak.read_text())['world_state']['day'],3)
+        with patch.object(world,'replace_file',side_effect=OSError('simulated replacement failure')):
+            self.assertFalse(self.store._ai_write_json_save('slot'))
+        self.assertEqual(json.loads(save.read_text())['world_state']['day'],4)
+        save.write_text('{bad')
+        self.assertEqual(self.store._ai_read_json_save('slot')['world_state']['day'],3)
+        save.unlink()
+        self.assertIsNone(self.store._ai_read_json_save('slot'))
+
+    def test_local_initiative_cooldown(self):
+        world=link.dg_ses_world
+        self.store._ai_wm_custom=lambda:False
+        self.store._ai_pick_random_scene=lambda hero:None
+        self.store._ai_day_num=lambda:2
+        self.store._ai_minute=lambda:600
+        data=SimpleNamespace(ai_world_state={})
+        self.store._ai_run_data=lambda:data
+        self.store._ai_hero_loc=lambda:'near'
+        self.store._ai_gs_free=lambda c,d,t,n:c=='mi'
+        self.store._ai_where_t=lambda c,d,t:{'loc':'near'}
+        self.store._ai_affinity=lambda c:0
+        self.store._ai_travel_min=lambda a,b:0
+        self.store._ai_phase_tod=lambda:'day'
+        self.store._ai_loc_to_bg=lambda loc,tod:loc+'_'+tod
+        world.install(self.store)
+        world.configure('initiative',None)
+        with patch.object(world.random,'random',return_value=0):
+            self.assertEqual(world.approach('test')['char'],'mi')
+            self.assertIsNone(world.approach('test'))
+        self.assertEqual(data.ai_world_state['dg_ses_initiative']['count'],1)
 
     def test_roundtrip(self):
         def simulate(job,_timeout):
@@ -360,7 +460,7 @@ class BridgeTests(unittest.TestCase):
         with patch.object(installer.hashlib,'sha256',side_effect=[Mock(hexdigest=lambda d=d:d) for d in manifest.values()]*4):
             installer.apply(self.game.parent)
             installer.apply(self.game)
-            self.assertIn('P2 OK',installer.apply(self.game,'doctor'))
+            self.assertIn('P3 OK',installer.apply(self.game,'doctor'))
             with patch.object(installer,'health',side_effect=ValueError('bad Python')):
                 with self.assertRaises(ValueError):
                     installer.apply(self.game)

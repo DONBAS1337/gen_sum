@@ -41,14 +41,14 @@ def verify(game):
 def files():
     for name in MODULES:
         yield HERE.parent/'don_gen'/name, 'worker/'+name
-    for src,target in [('connector.rpy.in','connector.rpy'),('dg_ses_link.py','dg_ses_link.py'),
+    for src,target in [('connector.rpy.in','connector.rpy'),('dg_ses_link.py','dg_ses_link.py'),('dg_ses_world.py','dg_ses_world.py'),
                        ('worker.py','worker/worker.py'),('v28.json','v28.json')]:
         yield HERE/src,target
 
 def health(dest):
     meta=json.loads((dest/'bridge.json').read_text(encoding='utf-8'))
-    if meta.get('owner')!=MARKER or meta.get('version')!='P2':
-        raise ValueError('Нужно обновить адаптер до P2.')
+    if meta.get('owner')!=MARKER or meta.get('version')!='P3':
+        raise ValueError('Нужно обновить адаптер до P3.')
     for source,name in files():
         if source.read_bytes()!=(dest/name).read_bytes():
             raise ValueError('Переустанови адаптер. Отличается '+name)
@@ -59,8 +59,8 @@ def health(dest):
         proc=subprocess.run([sys.executable,'-I','-B',str(dest/'worker'/'worker.py')],
                             input=b'{"op":"health"}',stdout=subprocess.PIPE,
                             stderr=subprocess.DEVNULL,timeout=20)
-        if proc.returncode or json.loads(proc.stdout)!=dict(ok=True,version='P2'):
-            raise ValueError('Не удалось запустить локальный модуль P2.')
+        if proc.returncode or json.loads(proc.stdout)!=dict(ok=True,version='P3'):
+            raise ValueError('Не удалось запустить локальный модуль P3.')
     except subprocess.TimeoutExpired:
         raise ValueError('Локальный модуль не ответил за 20 секунд.')
 
@@ -83,13 +83,14 @@ def apply(path, mode='install'):
         if not dest.is_dir():
             raise ValueError('Адаптер не установлен.')
         health(dest)
-        return 'SES Connect P2 OK. Проверены SES, файлы адаптера и запуск Python без сети.'
+        return 'SES Connect P3 OK. Проверены SES, файлы адаптера и запуск Python без сети.'
     if mode=='remove' and not dest.exists():
         return 'Адаптер уже удалён.'
     if mode not in ('install','remove'):
         raise ValueError('Неверный режим.')
     parent=game.parent
     backup=parent/('DG-SES-backup-'+uuid.uuid4().hex)
+    save_backup=None
     with tempfile.TemporaryDirectory(dir=str(parent)) as tmp:
         stage=Path(tmp)/NAME
         if mode=='install':
@@ -97,10 +98,22 @@ def apply(path, mode='install'):
             (stage/'worker').mkdir()
             for source,target in files():
                 shutil.copyfile(str(source),str(stage/target))
-            (stage/'bridge.json').write_text(json.dumps(dict(owner=MARKER,version='P2',python=sys.executable)),encoding='utf-8')
+            (stage/'bridge.json').write_text(json.dumps(dict(owner=MARKER,version='P3',python=sys.executable)),encoding='utf-8')
             for script in stage.rglob('*.py'):
                 compile(script.read_bytes(),str(script),'exec')
             health(stage)
+            if (game/'saves').is_dir():
+                # Copy only the mod's JSON slots (including custom worlds).
+                slots=[x for x in (game/'saves').glob('ailive-*.json') if x.is_file() and not x.is_symlink()]
+                custom=game/'saves'/'world_builder'
+                if custom.is_dir() and not custom.is_symlink():
+                    slots.extend(x for x in custom.glob('*/ailive-*.json') if x.is_file() and not x.is_symlink() and not x.parent.is_symlink())
+                if slots:
+                    save_backup=parent/('DG-SES-saves-'+uuid.uuid4().hex)
+                    for x in slots:
+                        target=save_backup/x.relative_to(game/'saves')
+                        target.parent.mkdir(parents=True,exist_ok=True)
+                        shutil.copy2(str(x),str(target))
             dest.parent.mkdir(parents=True,exist_ok=True)
         if dest.exists():
             dest.rename(backup)
@@ -112,6 +125,8 @@ def apply(path, mode='install'):
                     backup.rename(dest)
                 raise
     note=('\nПредыдущая папка адаптера сохранена в '+str(backup)) if backup.exists() else ''
+    if save_backup:
+        note+='\nКопия сохранений: '+str(save_backup)
     return ('Установлено в '+str(dest) if mode=='install' else
             'Адаптер удалён. SES снова использует исходные сетевые настройки.')+note
 

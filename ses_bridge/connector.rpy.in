@@ -22,7 +22,7 @@ screen dgsc_settings(note):
         align (.5,.5) xsize 1320 ysize 950 padding (54,36)
         vbox:
             spacing 10 xsize 1212
-            text u"SES   /   ChatGPT    ·    P2" size 48 color "#fff0c8"
+            text u"SES   /   ChatGPT    ·    P3" size 48 color "#fff0c8"
             text (u"Вход сохранён  ·  "+(dgsc["preferred"] or dgsc["model"] or u"модель выбирается автоматически") if dgsc["auth"] else u"Войди в ChatGPT через браузер") size 29 color "#97eee1"
             text u"Игровые реплики, состояние мира и фоновые задания отправляются в ChatGPT. Сетевой чат игроков отключён. Ключ SES здесь не нужен." size 25 color "#e3eced"
             hbox:
@@ -36,6 +36,7 @@ screen dgsc_settings(note):
                 spacing 12
                 textbutton u"Характеры" style "dgsc_button" action Return("people")
                 textbutton u"Модель" style "dgsc_button" action Return("models")
+                textbutton u"Смена и расход" style "dgsc_button" action Return("tuning")
                 textbutton (u"Возобновить генерацию" if dgsc["paused"] else u"Пауза генерации") style "dgsc_button" selected dgsc["paused"] action Return("pause")
             text u"Общая манера речи" size 30 color "#fff0c8"
             text u"По желанию к диалогам добавляются до двух коротких примеров из выбранного мода. Они будут отправлены в ChatGPT. Выбор сохраняется для всех смен SES." size 24 color "#e3eced"
@@ -75,6 +76,9 @@ label dgsc_account:
         elif dgsc_action == "people":
             call dgsc_people_menu
             $ dgsc_note = u""
+        elif dgsc_action == "tuning":
+            call dgsc_tune_menu
+            $ dgsc_note = u""
         elif dgsc_action == "pause":
             $ dgsc_note = dg_ses_link.pause()
         elif dgsc_action == "models":
@@ -92,20 +96,20 @@ label dgsc_account:
         else:
             return
 
-screen dgsc_models():
+screen dgsc_models(background=False):
     modal True
     zorder 251
     key "K_ESCAPE" action Return(False)
     key "rollback" action NullAction()
-    $ dgsc_choice = dg_ses_link.state["preferred"]
+    $ dgsc_choice = dg_ses_link.state["background_model" if background else "preferred"]
     add Solid("#081820fa")
     frame:
         background Solid("#14313b") align (.5,.5) xsize 1180 padding (45,36)
         vbox:
             spacing 18 xsize 1090
-            text u"Модель ChatGPT" size 43 color "#fff0c8"
+            text (u"Модель фоновых задач" if background else u"Модель ChatGPT") size 43 color "#fff0c8"
             text u"Для обновления списка нажми «Проверить модели» на предыдущем экране." size 24 color "#e3eced"
-            textbutton u"Авто" style "dgsc_button" selected (not dgsc_choice) action Return("auto")
+            textbutton (u"Как в диалогах" if background else u"Авто") style "dgsc_button" selected (not dgsc_choice) action Return("auto")
             viewport:
                 mousewheel True draggable True scrollbars "vertical" ysize 480
                 vbox:
@@ -172,8 +176,9 @@ screen dgsc_person(actor, note):
                 spacing 18
                 textbutton u"Назад" style "dgsc_button" action Return("back")
                 textbutton u"Сбросить профиль" style "dgsc_button" action Return("reset")
+                textbutton u"Анализ речи · 1 запрос" style "dgsc_button" sensitive dg_ses_link.ready() action Return("study")
 
-screen dgsc_edit(caption, initial, reset):
+screen dgsc_edit(caption, initial, reset, confirm=u"Сбросить"):
     modal True
     zorder 253
     default dgsc_draft = initial
@@ -196,7 +201,7 @@ screen dgsc_edit(caption, initial, reset):
             hbox:
                 spacing 14
                 if reset:
-                    textbutton u"Сбросить" style "dgsc_button" action Return(True)
+                    textbutton confirm style "dgsc_button" action Return(True)
                 else:
                     textbutton u"Сохранить" style "dgsc_button" action Return(dgsc_draft)
                 textbutton u"Отмена" style "dgsc_button" action Return(False)
@@ -216,6 +221,10 @@ label dgsc_people_menu:
                 if _return is not False:
                     $ dgsc_feedback = dg_ses_link.save_field(dgsc_actor, dgsc_op, _return)
                     $ _return = None
+            elif dgsc_op == "study":
+                call screen dgsc_edit(u"Анализировать локальные реплики и заполнить пустые поля?", "", True)
+                if _return is True:
+                    $ dgsc_feedback = _ai_run_bg(dg_ses_link.study_source,dgsc_actor) or u"Не удалось выполнить анализ."
             elif dgsc_op == "reset":
                 call screen dgsc_edit(u"Удалить профиль для всех смен?", "", True)
                 if _return is True:
@@ -226,3 +235,62 @@ label dgsc_people_menu:
                 $ dgsc_feedback = dg_ses_link.save_field(dgsc_actor, "source", dgsc_op[4:])
             else:
                 $ dgsc_actor = None
+
+screen dgsc_tuning(note):
+    modal True
+    zorder 251
+    key "K_ESCAPE" action Return("back")
+    key "rollback" action NullAction()
+    $ w = dg_ses_link.dg_ses_world
+    $ st = dg_ses_link.state
+    add Solid("#081820fa")
+    frame:
+        background Solid("#14313b") align (.5,.5) xsize 1460 padding (45,35)
+        vbox:
+            spacing 12 xsize 1370
+            text u"Смена и расход ChatGPT" size 44 color "#fff0c8"
+            text u"Длина смены · общая настройка, в том числе для уже созданных сохранений" size 25 color "#e3eced"
+            hbox:
+                spacing 12
+                for d in w.DAYS:
+                    textbutton (u"%d дней" % d) style "dgsc_button" selected (w.option("days",7)==d) action Return("days_"+str(d))
+            hbox:
+                spacing 12
+                textbutton (u"Распорядок: вкл." if w.option("agenda",False) else u"Распорядок: выкл.") style "dgsc_button" action Return("agenda")
+                textbutton (u"Инициатива: усилена" if w.option("initiative",False) else u"Инициатива: SES") style "dgsc_button" action Return("initiative")
+            text u"Распорядок сообщает о событиях по часам. Новые планы питания NPC строятся со следующего дня. Инициатива добавляет предложения поговорить на карте." size 23 color "#97eee1"
+            hbox:
+                spacing 12
+                textbutton (u"Экономия: вкл." if st["economy"] else u"Экономия: выкл.") style "dgsc_button" action Return("economy")
+                textbutton u"Фоновая модель" style "dgsc_button" action Return("background")
+            text (u"Модель фона: "+(st["background_model"] or u"как в диалогах")) size 24 color "#e3eced"
+            text u"Расход за запуск · токены из ответов сервера" size 28 color "#fff0c8"
+            for name, row in dg_ses_link.usage_rows():
+                text (u"%s · запросов %d, ошибок %d · вход %d, выход %d, из кеша %d · учтено %d" % (name,row.get("calls",0),row.get("errors",0),row.get("input_tokens",0),row.get("output_tokens",0),row.get("cached_tokens",0),row.get("reported",0))) size 22 color "#e3eced"
+            if not st["usage"]:
+                text u"Пока нет запросов." size 23 color "#97eee1"
+            text u"Если сервер не вернул статистику, токены запроса не учитываются. Это не остаток лимита аккаунта." size 21 color "#97eee1"
+            text (note or u"Настройки сохраняются между запусками.") size 22 color "#ffd598"
+            textbutton u"Назад" style "dgsc_button" action Return("back")
+
+label dgsc_tune_menu:
+    $ dgsc_tune_note = u""
+    while True:
+        call screen dgsc_tuning(dgsc_tune_note)
+        $ dgsc_tune_action = _return
+        if dgsc_tune_action == "economy":
+            $ dgsc_tune_note = dg_ses_link.toggle_economy()
+        elif dgsc_tune_action in ("agenda","initiative"):
+            $ dgsc_tune_note = dg_ses_link.dg_ses_world.configure(dgsc_tune_action,None)
+        elif dgsc_tune_action in ("days_7","days_14","days_21","days_30","days_60"):
+            $ dgsc_tune_note = dg_ses_link.dg_ses_world.configure("days",int(dgsc_tune_action[5:]))
+        elif dgsc_tune_action == "background":
+            if dg_ses_link.state["auth"] and not dg_ses_link.state["models"]:
+                $ dgsc_tune_note = _ai_run_bg(dg_ses_link.control,"check") or u"Проверь подключение."
+            call screen dgsc_models(True)
+            if _return == "auto":
+                $ dgsc_tune_note = dg_ses_link.select_background("")
+            elif _return in dg_ses_link.state["models"]:
+                $ dgsc_tune_note = dg_ses_link.select_background(_return)
+        else:
+            return
