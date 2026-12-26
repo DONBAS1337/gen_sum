@@ -7,6 +7,7 @@ import os
 import subprocess
 import sys
 import threading
+import dg_ses_world
 
 ROOT=os.path.dirname(os.path.abspath(__file__))
 LOCK=threading.RLock()
@@ -15,12 +16,12 @@ SOURCE_NAMES={'off':u'Только SES','bkrr':u'БКРР','mi_7dl':u'7ДЛ','mi
 ERRORS={'login':u'Войди через браузер.', 'worker':u'Проверь Python 3 и установку адаптера.',
         'timeout':u'Время ожидания истекло.', 'provider':u'Не удалось выполнить запрос ChatGPT. Проверь вход, доступ к моделям и сеть.',
         'format':u'Ошибка формата запроса или ответа.', 'busy':u'Идёт другой запрос. Повтори позже.'}
-ERRORS.update(paused=u'Новые генерации приостановлены. Уже отправленный запрос может завершиться.',
+ERRORS.update(source=u'Подходящие локальные примеры не найдены.',paused=u'Новые генерации приостановлены. Уже отправленный запрос может завершиться.',
               model=u'Модель недоступна. Обнови список или выбери «Авто».',
               denied=u'Нет доступа к модели. Проверь доступ аккаунта.',
               limit=u'Лимит ChatGPT исчерпан. Повтори позже.',
               service=u'Сервис временно недоступен. Повтори позже.')
-state=dict(profiles={},paused=False,preferred='',models=[],art={},visual='off',auth=False,model='',seven=False,bkrr=False,source='off',last=u'',count=0,failed=0)
+state=dict(usage={},economy=False,background_model='',profiles={},paused=False,preferred='',models=[],art={},visual='off',auth=False,model='',seven=False,bkrr=False,source='off',last=u'',count=0,failed=0)
 _store=None
 _request=None
 _scene=None
@@ -32,6 +33,7 @@ FIELD_NAMES=dict(FIELDS)
 MODES=('off','extend','replace')
 MODE_NAMES={'off':u'Выкл.','extend':u'Дополнить','replace':u'Заменить'}
 _personality=None
+_completion=None
 
 def clean(value):
     if not isinstance(value,type(u'')):
@@ -134,6 +136,63 @@ def select_model(slug):
     return u'Выбор модели сохранён.'
 
 
+def toggle_economy():
+    state['economy']=not state['economy']
+    _store.persistent.dg_ses_economy=state['economy']
+    return u'Экономный режим включён.' if state['economy'] else u'Стандартная длина ответа.'
+
+def select_background(slug):
+    if slug and slug not in state['models']:
+        return ERRORS['model']
+    state['background_model']=slug
+    _store.persistent.dg_ses_background=slug
+    return u'Фоновая модель сохранена.'
+
+def usage_rows():
+    return sorted(state['usage'].items())
+
+def record_usage(job,result):
+    key=u'Диалоги' if job.get('actor') else u'Фон и прочее'
+    if job.get('probe'):
+        key=u'Проверка'
+    if job.get('op')=='study':
+        key=u'Анализ речи'
+    row=dict(state['usage'].get(key,{}))
+    row['calls']=row.get('calls',0)+1
+    row['errors']=row.get('errors',0)+(0 if result.get('ok') else 1)
+    usage=result.get('usage') or {}
+    for name in ('input_tokens','output_tokens','total_tokens','cached_tokens'):
+        val=usage.get(name)
+        if type(val) is int and val>=0:
+            row[name]=row.get(name,0)+val
+    row['reported']=row.get('reported',0)+int('total_tokens' in usage or ('input_tokens' in usage and 'output_tokens' in usage))
+    state['usage'][key]=row
+
+def completion(*args,**kwargs):
+    previous=getattr(TLS,'channel',None)
+    TLS.channel=kwargs.get('channel',args[8] if len(args)>8 else 'completion')
+    try:
+        return _completion(*args,**kwargs)
+    finally:
+        TLS.channel=previous
+
+def study_source(actor):
+    p=profile(actor)
+    source=p['source'] if p['source']!='global' else state['source']
+    if source=='off':
+        return ERRORS['source']
+    result=run(dict(op='study',actor=actor,source=source,model=state['background_model'] or state['preferred']),180)
+    if not result.get('ok'):
+        return state['last']
+    # Preserve manually authored fields and mode. Never activate a draft.
+    count=0
+    for key,label in FIELDS:
+        value=clean(result.get('traits',{}).get(key))
+        if not profile(actor)[key] and value:
+            save_field(actor,key,value)
+            count+=1
+    return u'Заполнено пустых полей: %d. Проверь текст и выбери режим применения.' % count
+
 def _read(filename):
     with open(os.path.join(ROOT,filename),'rb') as stream:
         return json.loads(stream.read().decode('utf-8'))
@@ -176,7 +235,7 @@ def _invoke(job,timeout):
 def run(job,timeout):
     with LOCK:
         try:
-            if job['op']=='generate' and not ready():
+            if job['op'] in ('generate','study') and not ready():
                 result=dict(ok=False,error='paused' if state['paused'] else 'login')
             else:
                 result=_invoke(job,timeout)
@@ -197,6 +256,8 @@ def run(job,timeout):
             state['model']=result['model']
         if not state['auth']:
             state['model']=''
+        if job['op'] in ('generate','study'):
+            record_usage(job,result)
         if not result.get('ok'):
             state['last']=ERRORS.get(result.get('error'),ERRORS['worker'])
             state['failed']+=1
@@ -209,7 +270,12 @@ def probe():
     example={'messages':[{'type':'event','text':u'Проба связи.'}],'world_update':{'relation_delta':0}}
     payload={'messages':[{'role':'user','content':u'Верни ровно этот JSON без разметки: '+json.dumps(example,ensure_ascii=False)}],
              'response_format':{'type':'json_object'},'max_tokens':150}
-    raw,err=portal(json.dumps(payload),timeout=45)
+    previous=getattr(TLS,'probe',False)
+    TLS.probe=True
+    try:
+        raw,err=portal(json.dumps(payload),timeout=45)
+    finally:
+        TLS.probe=previous
     if err or not raw:
         return state['last'] or ERRORS['worker']
     try:
@@ -292,8 +358,12 @@ def portal(body,timeout=75,candidate=''):
         data=json.loads(body)
         payload=dict((k,data[k]) for k in ('messages','response_format','max_tokens') if k in data)
         actor=getattr(TLS,'actor',None)
+        probe=getattr(TLS,'probe',False)
+        # Background helpers can run inside a dialogue. Tag explicitly.
+        if getattr(TLS,'channel',None) is not None:
+            actor=None
         day=_store._ai_day_num() if actor else 1
-        job=dict(op='generate',payload=payload,actor=actor,day=day,source=actor_source(actor),model=state['preferred'])
+        job=dict(op='generate',payload=payload,actor=actor,day=day,source=actor_source(actor),model=state['preferred'] if actor or probe else (state['background_model'] or state['preferred']),economy=state['economy'] and not probe,probe=probe)
         response=run(job,max(90,min(240,int(timeout)*3)))
         if not response.get('ok'):
             return json.dumps({'error':{'code':'upstream_unavailable','message':state['last']}}),None
@@ -322,7 +392,7 @@ def notice():
     _store.renpy.notify(u'Сетевой чат игроков отключён в SES Connect.')
 
 def install(store,config):
-    global _store,_request,_python,_scene,_personality
+    global _store,_request,_python,_scene,_personality,_completion
     # Block the old transport even if initialization is interrupted.
     store._ai_portal_post=portal
     store._ai_api_key=ready
@@ -361,7 +431,14 @@ def install(store,config):
     state['paused']=getattr(store.persistent,'dg_ses_paused',None) is True
     preferred=getattr(store.persistent,'dg_ses_model',None)
     state['preferred']=preferred if isinstance(preferred,type(u'')) and clean(preferred)==preferred else ''
-    state.update(auth=False,model='',models=[])
+    state.update(auth=False,model='',models=[],economy=getattr(store.persistent,'dg_ses_economy',False) is True)
+    bg=getattr(store.persistent,'dg_ses_background',None)
+    state['background_model']=bg if isinstance(bg,type(u'')) else ''
+    original=getattr(store,'_ai_simple_completion',None)
+    if original is not None and original is not completion:
+        _completion=original
+        store._ai_simple_completion=completion
+    dg_ses_world.install(store)
     visual=getattr(store.persistent,'dg_ses_visual',None)
     state['visual']=visual if visual in ('seven','bkrr') else 'off'
     _python=_read('bridge.json')['python']

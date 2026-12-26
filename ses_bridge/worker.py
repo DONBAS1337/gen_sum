@@ -95,6 +95,8 @@ def request_parts(payload):
 
 def generate(client,job,game,data):
     instructions,turns,as_json=request_parts(job['payload'])
+    if job.get('economy'):
+        instructions.append('Пиши экономно: короткий результат, без повторов и необязательных описаний. Сохрани все необходимые поля, причинность и память. Для диалога обычно достаточно 1–3 коротких реплик.')
     actor=job.get('actor')
     day=job.get('day',1)
     if type(day) is not int or day<1:
@@ -117,7 +119,8 @@ def generate(client,job,game,data):
     model=job.get('model') or None
     if model is not None and model not in [m['slug'] for m in client.list_models()]:
         return dict(ok=False,error='model')
-    answer=client.generate('\n\n'.join(instructions),json.dumps(prompt,ensure_ascii=False),model=model,fast_mode=False)
+    trace={}
+    answer=client.generate('\n\n'.join(instructions),json.dumps(prompt,ensure_ascii=False),model=model,fast_mode=False,trace=trace)
     if not isinstance(answer,str) or not answer.strip() or len(answer)>300000:
         raise ValueError('invalid answer')
     answer=answer.strip()
@@ -127,7 +130,45 @@ def generate(client,job,game,data):
         # Do not re-encode or merge duplicate fields. SES validates the original text.
         if not isinstance(json.loads(answer),dict):
             raise ValueError('object expected')
-    return dict(ok=True,content=answer,model=client.effective_model or '',samples=len(refs),ref_error=ref_error)
+    raw_usage=trace.get('response',{}).get('usage') or {}
+    usage={}
+    if isinstance(raw_usage,dict):
+        for key in ('input_tokens','output_tokens','total_tokens'):
+            value=raw_usage.get(key)
+            if type(value) is int and value>=0:
+                usage[key]=value
+        details=raw_usage.get('input_tokens_details') or {}
+        if isinstance(details,dict) and type(details.get('cached_tokens')) is int and details['cached_tokens']>=0:
+            usage['cached_tokens']=details['cached_tokens']
+    return dict(ok=True,content=answer,model=client.effective_model or '',samples=len(refs),ref_error=ref_error,usage=usage)
+
+def study(client,job,game,data):
+    # Explicit, one model request. Analyse only local dialogue examples as abstract traits.
+    source,actor=job['source'],job['actor']
+    if source not in SOURCES or source=='off':
+        return dict(ok=False,error='source')
+    samples=[]
+    for query in ('разговор музыка интерес','спор обида отказ','помощь просьба встреча','шутка настроение дружба','объяснение вопрос решение'):
+        for example in references(game,data/'cache',source,actor,7,query):
+            if example not in samples:
+                samples.append(example)
+    if not samples:
+        return dict(ok=False,error='source')
+    payload={'messages':[{'role':'system','content':'Проанализируй только общие особенности речи и поведения в примерах. Не копируй фразы, имена, события, сюжет или биографию. Не додумывай неизвестные черты. Верни JSON с полями nature, voice, drive, conflict, avoid. Значения — краткие абстрактные наблюдения на русском, до 180 символов каждое. При нехватке данных оставь пустую строку.'},
+                         {'role':'user','content':json.dumps(samples,ensure_ascii=False)}],
+             'response_format':{'type':'json_object'},'max_tokens':450}
+    out=generate(client,dict(payload=payload,source='off',model=job.get('model')),game,data)
+    if not out.get('ok'):
+        return out
+    traits=json.loads(out.pop('content'))
+    result={}
+    for key in ('nature','voice','drive','conflict','avoid'):
+        val=traits.get(key)
+        if isinstance(val,str):
+            result[key]=val[:220]
+    out['traits']=result
+    out['samples']=len(samples)
+    return out
 
 def run(job,game,data,client):
     action=job['op']
@@ -153,11 +194,11 @@ def run(job,game,data,client):
             except OSError:
                 result['art']={}
         return result
-    if action!='generate':
+    if action not in ('generate','study'):
         raise ValueError('command')
     if not client.authenticated():
         return dict(ok=False,error='login',auth=False)
-    return generate(client,job,game,data)
+    return study(client,job,game,data) if action=='study' else generate(client,job,game,data)
 
 def provider_error(exc):
     match=re.search(r'HTTP ([0-9]{3})',str(exc))
@@ -175,7 +216,7 @@ def main():
         data=Path(os.environ.get('LOCALAPPDATA') or Path.home())/'DON-GEN'/'ses-connect'
         job=json.loads(raw.decode('utf-8'))
         if job=={'op':'health'}:
-            result=dict(ok=True,version='P2')
+            result=dict(ok=True,version='P3')
         else:
             client=dg_backend.Client(str(data))
             result=run(job,HERE.parents[2],data,client)
