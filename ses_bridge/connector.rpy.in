@@ -10,6 +10,27 @@ init 1500 python:
         _dgsc_sys.path.pop(0)
     dg_ses_link.install(renpy.store, config)
 
+screen dgsc_talk_controls():
+    # Transparent interaction targets over the installed dialogue screen.
+    zorder 122
+    modal False
+    if dg_ses_link.talk_controls_active():
+        key "K_F2" action Function(dg_ses_link.talk_command, "nav", "key", _update_screens=False)
+        key "K_F3" action Function(dg_ses_link.talk_command, "look", "key", _update_screens=False)
+        key "K_F4" action Function(dg_ses_link.talk_command, "silent", "key", _update_screens=False)
+        for dgsc_action, dgsc_pos, dgsc_size, dgsc_alt in (("nav", (168, 728), (300, 79), u"Действия · F2"), ("look", (168, 828), (282, 84), u"Осмотреться · F3"), ("silent", (168, 928), (290, 78), u"Промолчать · F4")):
+            button:
+                id ("dgsc_talk_" + dgsc_action)
+                pos dgsc_pos
+                xysize dgsc_size
+                background None
+                hover_background Solid("#ffffff18")
+                focus_mask None
+                padding (0, 0)
+                alt dgsc_alt
+                action Function(dg_ses_link.talk_command, dgsc_action, "mouse", _update_screens=False)
+
+
 screen dgsc_settings(note):
     modal True
     zorder 250
@@ -22,7 +43,7 @@ screen dgsc_settings(note):
         align (.5,.5) xsize 1320 ysize 950 padding (54,36)
         vbox:
             spacing 10 xsize 1212
-            text u"SES   /   ChatGPT    ·    P3.1" size 48 color "#fff0c8"
+            text u"SES   /   ChatGPT    ·    P3.2" size 48 color "#fff0c8"
             text (u"Вход сохранён  ·  "+(dgsc["preferred"] or dgsc["model"] or u"модель выбирается автоматически") if dgsc["auth"] else u"Войди в ChatGPT через браузер") size 29 color "#97eee1"
             text u"Игровые реплики, состояние мира и фоновые задания отправляются в ChatGPT. Сетевой чат игроков отключён. Ключ SES здесь не нужен." size 25 color "#e3eced"
             hbox:

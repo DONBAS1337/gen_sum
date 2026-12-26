@@ -35,6 +35,87 @@ MODE_NAMES={'off':u'Выкл.','extend':u'Дополнить','replace':u'Зам
 _personality=None
 _completion=None
 
+# Local-only compatibility shim for the v28 dialogue input screen. The stock
+# screen and its script labels remain responsible for gameplay and saves.
+_talk_engine=None
+_talk_original=None
+_talk_open=False
+_TALK_SCREEN='ai_player_input_screen'
+_TALK_OVERLAY='dgsc_talk_controls'
+_TALK_COMMANDS=('nav','look','silent')
+_TALK_RESULTS=_TALK_COMMANDS+('send','do','leave','manual_enter','cancel_action','case','topic')
+
+def talk_log(event,command=None,source=None):
+    # Never log a player's text, model output, or anything else from the scene.
+    try:
+        msg='[DG-SES UI] '+event
+        if command in _TALK_RESULTS:
+            msg+=' '+command
+        if source in ('mouse','key'):
+            msg+=' '+source
+        _store._ai_log_note(msg)
+    except Exception:
+        pass
+
+def talk_controls_active():
+    if not _talk_open or _talk_engine is None:
+        return False
+    try:
+        sc=_talk_engine.get_screen(_TALK_SCREEN)
+        if sc is None or sc.scope.get('_ask_close') or sc.scope.get('pending'):
+            return False
+        for name in ('ai_mod_game_menu','ai_loading_screen','dgsc_settings'):
+            if _talk_engine.get_screen(name) is not None:
+                return False
+        return True
+    except Exception:
+        return False
+
+def talk_command(command,source):
+    # Ren'Py Function returns the non-None value to the current call_screen.
+    # Never jump labels from a screen callback or bypass the stock dispatcher.
+    if command not in _TALK_COMMANDS or not talk_controls_active():
+        return None
+    talk_log('action',command,source)
+    return command
+
+def talk_call_screen(name,*args,**kwargs):
+    global _talk_open
+    if name!=_TALK_SCREEN or _talk_open:
+        return _talk_original(name,*args,**kwargs)
+    # Secondary prompts (such as gifting an item) keep their own semantics.
+    if kwargs.get('pending') or (len(args)>1 and args[1]):
+        return _talk_original(name,*args,**kwargs)
+    _talk_open=True
+    shown=False
+    try:
+        try:
+            _talk_engine.show_screen(_TALK_OVERLAY)
+            shown=True
+            talk_log('overlay-open')
+        except Exception:
+            talk_log('overlay-unavailable')
+        result=_talk_original(name,*args,**kwargs)
+        talk_log('result',result if result in _TALK_RESULTS else None)
+        return result
+    finally:
+        _talk_open=False
+        if shown:
+            try:
+                _talk_engine.hide_screen(_TALK_OVERLAY)
+            except Exception:
+                talk_log('overlay-cleanup-failed')
+
+def install_talk_controls(engine):
+    global _talk_engine,_talk_original
+    if engine is None or not callable(getattr(engine,'call_screen',None)):
+        return
+    if engine.call_screen is not talk_call_screen:
+        _talk_original=engine.call_screen
+        _talk_engine=engine
+        engine.call_screen=talk_call_screen
+
+
 def clean(value):
     if not isinstance(value,type(u'')):
         return u''
@@ -449,4 +530,5 @@ def install(store,config):
     config.label_overrides['ai_key_settings']='dgsc_account'
     config.label_overrides['ai_ask_api_key']='dgsc_account'
     store.mods['ai_live']=u'Still Everlasting Summer · ChatGPT'
+    install_talk_controls(getattr(store,'renpy',None))
     control('status')

@@ -216,7 +216,7 @@ def main():
         data=Path(os.environ.get('LOCALAPPDATA') or Path.home())/'DON-GEN'/'ses-connect'
         job=json.loads(raw.decode('utf-8'))
         if job=={'op':'health'}:
-            result=dict(ok=True,version='P3.1')
+            result=dict(ok=True,version='P3.2')
         else:
             client=dg_backend.Client(str(data))
             result=run(job,HERE.parents[2],data,client)

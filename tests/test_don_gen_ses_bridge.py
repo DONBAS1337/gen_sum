@@ -476,7 +476,7 @@ class BridgeTests(unittest.TestCase):
         with patch.object(installer.hashlib,'sha256',side_effect=[Mock(hexdigest=lambda d=d:d) for d in manifest.values()]*4):
             installer.apply(self.game.parent)
             installer.apply(self.game)
-            self.assertIn('P3.1 OK',installer.apply(self.game,'doctor'))
+            self.assertIn('P3.2 OK',installer.apply(self.game,'doctor'))
             with patch.object(installer,'health',side_effect=ValueError('bad Python')):
                 with self.assertRaises(ValueError):
                     installer.apply(self.game)
@@ -492,6 +492,79 @@ class BridgeTests(unittest.TestCase):
         installer.apply(self.game,'remove')
         self.assertFalse(dest.exists())
         self.assertTrue((self.game/'ses-assets.rpa').is_file())
+
+    def test_talk_overlay_mouse_key_dispatch_and_cleanup(self):
+        self.store._ai_log_note=Mock()
+        screen=SimpleNamespace(scope={'_ask_close':False,'pending':None})
+        engine=SimpleNamespace(show_screen=Mock(),hide_screen=Mock(),
+                               get_screen=lambda name:screen if name=='ai_player_input_screen' else None)
+        mapping=(('nav','mouse'),('look','key'),('silent','mouse'))
+        def original(name,*args,**kwargs):
+            self.assertTrue(link.talk_controls_active())
+            command,source=next(commands)
+            self.assertIsNone(link.talk_command('send','mouse'))
+            return link.talk_command(command,source)
+        commands=iter(mapping)
+        engine.call_screen=original
+        with patch.object(link,'_talk_engine',None),patch.object(link,'_talk_original',None),patch.object(link,'_talk_open',False):
+            link.install_talk_controls(engine)
+            link.install_talk_controls(engine) # idempotent
+            for command,source in mapping:
+                self.assertEqual(engine.call_screen('ai_player_input_screen','private text'),command)
+                self.assertFalse(link.talk_controls_active())
+            self.assertEqual(engine.show_screen.call_count,3)
+            self.assertEqual(engine.hide_screen.call_count,3)
+            logs=' '.join(c.args[0] for c in self.store._ai_log_note.call_args_list)
+            self.assertIn('action nav mouse',logs)
+            self.assertIn('action look key',logs)
+            self.assertIn('action silent mouse',logs)
+            self.assertIn('result look',logs)
+            self.assertNotIn('private text',logs)
+
+    def test_talk_overlay_guards_and_other_screens(self):
+        self.store._ai_log_note=Mock()
+        screen=SimpleNamespace(scope={'_ask_close':False,'pending':None})
+        screens={'ai_player_input_screen':screen}
+        engine=SimpleNamespace(show_screen=Mock(),hide_screen=Mock(),
+                               get_screen=screens.get)
+        def original(name,*args,**kwargs):
+            if name!='ai_player_input_screen' or kwargs.get('pending') or len(args)>1:
+                self.assertFalse(link.talk_controls_active())
+                return 'untouched'
+            screen.scope['_ask_close']=True
+            self.assertIsNone(link.talk_command('nav','key'))
+            screen.scope['_ask_close']=False
+            screen.scope['pending']='item'
+            self.assertIsNone(link.talk_command('look','mouse'))
+            screen.scope['pending']=None
+            for other in ('ai_mod_game_menu','ai_loading_screen','dgsc_settings'):
+                screens[other]=object()
+                self.assertIsNone(link.talk_command('silent','key'))
+                del screens[other]
+            self.assertTrue(link.talk_controls_active())
+            raise RuntimeError('interaction interrupted')
+        engine.call_screen=original
+        with patch.object(link,'_talk_engine',None),patch.object(link,'_talk_original',None),patch.object(link,'_talk_open',False):
+            link.install_talk_controls(engine)
+            self.assertEqual(engine.call_screen('ai_actions','mi'),'untouched')
+            self.assertEqual(engine.call_screen('ai_player_input_screen','hero',pending='item'),'untouched')
+            self.assertEqual(engine.call_screen('ai_player_input_screen','hero','item'),'untouched')
+            engine.show_screen.assert_not_called()
+            with self.assertRaises(RuntimeError):
+                engine.call_screen('ai_player_input_screen','hero')
+            engine.hide_screen.assert_called_once_with('dgsc_talk_controls')
+            self.assertFalse(link.talk_controls_active())
+
+    def test_talk_overlay_original_on_show_failure(self):
+        self.store._ai_log_note=Mock()
+        original=Mock(return_value='send')
+        engine=SimpleNamespace(call_screen=original,show_screen=Mock(side_effect=RuntimeError()),hide_screen=Mock())
+        with patch.object(link,'_talk_engine',None),patch.object(link,'_talk_original',None),patch.object(link,'_talk_open',False):
+            link.install_talk_controls(engine)
+            self.assertEqual(engine.call_screen('ai_player_input_screen','hero'),'send')
+            original.assert_called_once_with('ai_player_input_screen','hero')
+            self.assertFalse(link.talk_controls_active())
+            engine.hide_screen.assert_not_called()
 
     def test_renpy_script_init(self):
         src=(BRIDGE/'connector.rpy.in').read_text(encoding='utf-8')
