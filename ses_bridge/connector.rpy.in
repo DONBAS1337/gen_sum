@@ -22,7 +22,7 @@ screen dgsc_settings(note):
         align (.5,.5) xsize 1320 ysize 950 padding (54,36)
         vbox:
             spacing 10 xsize 1212
-            text u"SES   /   ChatGPT    ·    P3" size 48 color "#fff0c8"
+            text u"SES   /   ChatGPT    ·    P3.1" size 48 color "#fff0c8"
             text (u"Вход сохранён  ·  "+(dgsc["preferred"] or dgsc["model"] or u"модель выбирается автоматически") if dgsc["auth"] else u"Войди в ChatGPT через браузер") size 29 color "#97eee1"
             text u"Игровые реплики, состояние мира и фоновые задания отправляются в ChatGPT. Сетевой чат игроков отключён. Ключ SES здесь не нужен." size 25 color "#e3eced"
             hbox:
@@ -270,6 +270,8 @@ screen dgsc_tuning(note):
             if not st["usage"]:
                 text u"Пока нет запросов." size 23 color "#97eee1"
             text u"Если сервер не вернул статистику, токены запроса не учитываются. Это не остаток лимита аккаунта." size 21 color "#97eee1"
+            if w.LAST_SAVE_ERROR:
+                text (u"Сохранение: "+w.LAST_SAVE_ERROR) size 21 color "#ffaaaa"
             text (note or u"Настройки сохраняются между запусками.") size 22 color "#ffd598"
             textbutton u"Назад" style "dgsc_button" action Return("back")
 

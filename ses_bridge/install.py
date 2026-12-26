@@ -47,8 +47,8 @@ def files():
 
 def health(dest):
     meta=json.loads((dest/'bridge.json').read_text(encoding='utf-8'))
-    if meta.get('owner')!=MARKER or meta.get('version')!='P3':
-        raise ValueError('Нужно обновить адаптер до P3.')
+    if meta.get('owner')!=MARKER or meta.get('version')!='P3.1':
+        raise ValueError('Нужно обновить адаптер до P3.1.')
     for source,name in files():
         if source.read_bytes()!=(dest/name).read_bytes():
             raise ValueError('Переустанови адаптер. Отличается '+name)
@@ -59,10 +59,30 @@ def health(dest):
         proc=subprocess.run([sys.executable,'-I','-B',str(dest/'worker'/'worker.py')],
                             input=b'{"op":"health"}',stdout=subprocess.PIPE,
                             stderr=subprocess.DEVNULL,timeout=20)
-        if proc.returncode or json.loads(proc.stdout)!=dict(ok=True,version='P3'):
-            raise ValueError('Не удалось запустить локальный модуль P3.')
+        if proc.returncode or json.loads(proc.stdout)!=dict(ok=True,version='P3.1'):
+            raise ValueError('Не удалось запустить локальный модуль P3.1.')
     except subprocess.TimeoutExpired:
         raise ValueError('Локальный модуль не ответил за 20 секунд.')
+
+def save_probe(game,dest):
+    folder=game/'saves' if (game/'saves').is_dir() else game
+    with tempfile.TemporaryDirectory(prefix='.dgsc-doctor-',dir=str(folder)) as tmp:
+        path=Path(tmp)/'проверка.json'
+        tool=dest/'dg_ses_world.py'
+        for day in (1,2):
+            wire=(json.dumps(str(path),ensure_ascii=True)+'\n'+json.dumps({'world_state':{'day':day}})).encode('ascii')
+            try:
+                proc=subprocess.run([sys.executable,'-I','-B',str(tool),'--save-local'],input=wire,
+                                    stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,timeout=30)
+                result=json.loads(proc.stdout)
+            except subprocess.TimeoutExpired:
+                raise ValueError('Проверка записи не ответила за 30 секунд.')
+            except ValueError:
+                raise ValueError('Локальный модуль записи не вернул диагностику.')
+            if proc.returncode or not result.get('ok'):
+                raise ValueError('Проверка записи не прошла: '+str(result))
+        if json.loads(path.read_text(encoding='ascii'))['world_state']['day']!=2 or json.loads(Path(str(path)+'.bak').read_text(encoding='ascii'))['world_state']['day']!=1:
+            raise ValueError('Не совпадает содержимое тестового сохранения.')
 
 def apply(path, mode='install'):
     if sys.version_info<(3,8):
@@ -83,7 +103,8 @@ def apply(path, mode='install'):
         if not dest.is_dir():
             raise ValueError('Адаптер не установлен.')
         health(dest)
-        return 'SES Connect P3 OK. Проверены SES, файлы адаптера и запуск Python без сети.'
+        save_probe(game,dest)
+        return 'SES Connect P3.1 OK. Проверены SES, файлы адаптера, запуск Python без сети и запись тестового сейва.'
     if mode=='remove' and not dest.exists():
         return 'Адаптер уже удалён.'
     if mode not in ('install','remove'):
@@ -98,7 +119,7 @@ def apply(path, mode='install'):
             (stage/'worker').mkdir()
             for source,target in files():
                 shutil.copyfile(str(source),str(stage/target))
-            (stage/'bridge.json').write_text(json.dumps(dict(owner=MARKER,version='P3',python=sys.executable)),encoding='utf-8')
+            (stage/'bridge.json').write_text(json.dumps(dict(owner=MARKER,version='P3.1',python=sys.executable)),encoding='utf-8')
             for script in stage.rglob('*.py'):
                 compile(script.read_bytes(),str(script),'exec')
             health(stage)
