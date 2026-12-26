@@ -6,6 +6,8 @@ import json
 import tempfile
 import threading
 import random
+import subprocess
+import sys
 
 DAYS=(7,14,21,30,60)
 AGENDA=((420,u'Подъём'),(480,u'Линейка'),(540,u'Завтрак'),(600,u'Занятия'),
@@ -16,6 +18,8 @@ MEALS={1:'bg int_dining_hall_people',2:'bg int_dining_hall_people',4:'bg int_din
 LOCK=threading.RLock()
 S=None
 ORIG={}
+SAVE_PYTHON=None
+LAST_SAVE_ERROR=u""
 
 def option(key,default):
     return getattr(S.persistent,'dg_ses_'+key,default)
@@ -187,26 +191,103 @@ def atomic(path,raw):
         if os.path.exists(tmp):
             os.unlink(tmp)
 
+def save_failure(phase,error):
+    # Numeric operating system codes and exception class only. No dialogue or token data.
+    return dict(ok=False,phase=phase,kind=type(error).__name__,
+                errno=getattr(error,'errno',None),winerror=getattr(error,'winerror',None))
+
+def save_bytes(path,raw):
+    phase='snapshot-format'
+    try:
+        # Validate what is being written before replacing any existing file.
+        data=json.loads(raw.decode('utf-8'))
+        if not isinstance(data,dict) or not isinstance(data.get('world_state'),dict):
+            raise ValueError('snapshot format')
+        phase='backup-read'
+        if os.path.isfile(path):
+            with open(path,'rb') as f:
+                previous=f.read()
+            try:
+                valid=json.loads(previous.decode('utf-8-sig'))
+            except (ValueError,UnicodeError):
+                valid=None
+            if isinstance(valid,dict) and valid.get('world_state'):
+                phase='backup-write'
+                atomic(path+'.bak',previous)
+        phase='save-replace'
+        atomic(path,raw)
+        return dict(ok=True)
+    except Exception as exc:
+        return save_failure(phase,exc)
+
+def external_save(path,raw,python):
+    # Ren'Py 7 Windows uses Python 2; let the installed Python 3 perform
+    # filesystem IO and os.replace. No network or provider module is involved.
+    if not isinstance(path,type(u'')):
+        path=path.decode(sys.getfilesystemencoding() or 'utf-8')
+    args=[python,'-I','-B',os.path.abspath(__file__),'--save-local']
+    kwargs={}
+    if os.name=='nt':
+        kwargs['creationflags']=0x08000000
+        if sys.version_info[0]<3:
+            args=[a.encode('mbcs') if isinstance(a,type(u'')) else a for a in args]
+    proc=subprocess.Popen(args,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,**kwargs)
+    expired=threading.Event()
+    def stop():
+        expired.set()
+        try:
+            proc.kill()
+        except OSError:
+            pass
+    timer=threading.Timer(30,stop)
+    timer.daemon=True
+    timer.start()
+    try:
+        result,unused=proc.communicate(json.dumps(path,ensure_ascii=True).encode('ascii')+b'\n'+raw)
+    finally:
+        timer.cancel()
+    if expired.is_set():
+        return dict(ok=False,phase='save-worker',kind='Timeout',errno=None,winerror=None)
+    if proc.returncode:
+        return dict(ok=False,phase='save-worker',kind='ExitCode%d'%proc.returncode,errno=None,winerror=None)
+    try:
+        result=json.loads(result.decode('ascii'))
+    except (ValueError,UnicodeError):
+        return dict(ok=False,phase='save-worker',kind='InvalidReply',errno=None,winerror=None)
+    return result if isinstance(result,dict) else dict(ok=False,phase='save-worker',kind='InvalidReply',errno=None,winerror=None)
+
+def report_save_error(result):
+    global LAST_SAVE_ERROR
+    LAST_SAVE_ERROR=u'%s: %s · errno=%s · winerror=%s' % (result.get('phase'),result.get('kind'),result.get('errno'),result.get('winerror'))
+    try:
+        S._ai_log_note(u'[DG-SES SAVE] '+LAST_SAVE_ERROR)
+    except Exception:
+        pass
+
 def write_save(slot):
+    global LAST_SAVE_ERROR
     with LOCK:
+        phase='snapshot'
         try:
             path=S._ai_save_path(slot)
             data=S._ai_snapshot_data()
-            raw=json.dumps(data,ensure_ascii=False).encode('utf-8')
-            if os.path.isfile(path):
-                with open(path,'rb') as f:
-                    previous=f.read()
-                # Never replace the most recent good backup with broken JSON.
-                try:
-                    valid=json.loads(previous.decode('utf-8-sig'))
-                except (ValueError,UnicodeError):
-                    valid=None
-                if isinstance(valid,dict) and valid.get('world_state'):
-                    atomic(path+'.bak',previous)
-            atomic(path,raw)
-            S._ai_snapshot=data
+            raw=json.dumps(data,ensure_ascii=True).encode('ascii')
+            phase='save-worker'
+            if os.name=='nt' and sys.version_info[0]<3:
+                result=external_save(path,raw,SAVE_PYTHON)
+            else:
+                result=save_bytes(path,raw)
+            if not result.get('ok'):
+                report_save_error(result)
+                return False
+            LAST_SAVE_ERROR=u''
+            try:
+                S._ai_snapshot=data
+            except Exception:
+                pass # The disk operation succeeded even when the in-memory cache cannot be set.
             return True
-        except Exception:
+        except Exception as exc:
+            report_save_error(save_failure(phase,exc))
             return False
 
 def read_save(slot):
@@ -224,9 +305,10 @@ def read_save(slot):
         pass
     return obj
 
-def install(store):
-    global S
+def install(store,python=None):
+    global S,SAVE_PYTHON
     S=store
+    SAVE_PYTHON=python
     length=option('days',7)
     S._AI_SHIFT_DAYS=length if length in DAYS else 7
     if hasattr(S,'_AI_SCHEDULE') and not isinstance(S._AI_SCHEDULE,WeeklySchedule):
@@ -240,3 +322,14 @@ def install(store):
         if original is not None and original is not func:
             ORIG[key]=original
             setattr(S,attr,func)
+
+
+if __name__=='__main__' and sys.argv[1:]==['--save-local']:
+    # Local-only child process. The path travels over stdin as ASCII JSON, so
+    # arbitrary Unicode save directories do not depend on Windows argv encoding.
+    try:
+        path=json.loads(sys.stdin.buffer.readline().decode('ascii'))
+        result=save_bytes(path,sys.stdin.buffer.read())
+    except Exception as exc:
+        result=save_failure('save-worker',exc)
+    sys.stdout.buffer.write(json.dumps(result,ensure_ascii=True).encode('ascii'))

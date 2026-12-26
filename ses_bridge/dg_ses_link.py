@@ -438,12 +438,12 @@ def install(store,config):
     if original is not None and original is not completion:
         _completion=original
         store._ai_simple_completion=completion
-    dg_ses_world.install(store)
     visual=getattr(store.persistent,'dg_ses_visual',None)
     state['visual']=visual if visual in ('seven','bkrr') else 'off'
     _python=_read('bridge.json')['python']
     if not os.path.isabs(_python) or not os.path.isfile(_python):
         raise RuntimeError('Python 3 missing. Run SES Connect installer again.')
+    dg_ses_world.install(store,_python)
     source=getattr(store.persistent,'dg_ses_voice',None)
     state['source']=source if source in SOURCE_NAMES else 'off'
     config.label_overrides['ai_key_settings']='dgsc_account'

@@ -291,6 +291,22 @@ class BridgeTests(unittest.TestCase):
             self.assertIsNone(world.approach('test'))
         self.assertEqual(data.ai_world_state['dg_ses_initiative']['count'],1)
 
+    def test_external_save_unicode_and_invalid_snapshot(self):
+        world=link.dg_ses_world
+        path=self.tmp/'сейв №1.json'
+        first=json.dumps({'world_state':{'day':1},'note':'АБВ'},ensure_ascii=False).encode('utf-8')
+        second=json.dumps({'world_state':{'day':2}},ensure_ascii=False).encode('utf-8')
+        self.assertTrue(world.external_save(str(path),first,sys.executable)['ok'])
+        self.assertTrue(world.external_save(str(path),second,sys.executable)['ok'])
+        backup=Path(str(path)+'.bak')
+        self.assertEqual(path.read_bytes(),second)
+        self.assertEqual(backup.read_bytes(),first)
+        result=world.external_save(str(path),b'{broken',sys.executable)
+        self.assertFalse(result['ok'])
+        self.assertEqual(result['phase'],'snapshot-format')
+        self.assertEqual(path.read_bytes(),second)
+        self.assertEqual(backup.read_bytes(),first)
+
     def test_roundtrip(self):
         def simulate(job,_timeout):
             self.assertEqual(set(job['payload']),{'max_tokens','response_format','messages'})
@@ -460,7 +476,7 @@ class BridgeTests(unittest.TestCase):
         with patch.object(installer.hashlib,'sha256',side_effect=[Mock(hexdigest=lambda d=d:d) for d in manifest.values()]*4):
             installer.apply(self.game.parent)
             installer.apply(self.game)
-            self.assertIn('P3 OK',installer.apply(self.game,'doctor'))
+            self.assertIn('P3.1 OK',installer.apply(self.game,'doctor'))
             with patch.object(installer,'health',side_effect=ValueError('bad Python')):
                 with self.assertRaises(ValueError):
                     installer.apply(self.game)
