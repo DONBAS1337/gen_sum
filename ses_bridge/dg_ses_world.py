@@ -6,15 +6,14 @@ import json
 import tempfile
 import threading
 import random
+import re
 import subprocess
 import sys
 
 DAYS=(7,14,21,30,60)
-AGENDA=((420,u'Подъём'),(480,u'Линейка'),(540,u'Завтрак'),(600,u'Занятия'),
-        (780,u'Обед'),(840,u'Тихий час'),(960,u'Свободное время'),
-        (1140,u'Ужин'),(1200,u'Вечерние мероприятия'),(1350,u'Отбой'))
-# Existing scheduler uses broad slots, so these are destinations for an interval.
-MEALS={1:'bg int_dining_hall_people',2:'bg int_dining_hall_people',4:'bg int_dining_hall_people'}
+AGENDA=((420,u'Подъём'),(450,u'Зарядка'),(480,u'Линейка'),(540,u'Завтрак'),(600,u'Занятия'),
+        (840,u'Обед'),(900,u'Тихий час'),(960,u'Свободное время'),
+        (1080,u'Ужин'),(1140,u'Вечерние мероприятия'),(1350,u'Отбой'))
 LOCK=threading.RLock()
 S=None
 ORIG={}
@@ -56,28 +55,21 @@ class WeeklySchedule(dict):
         return value
 
 def schedule(day):
-    plan=ORIG['plan'](day)
-    if not option('agenda',False) or not active():
-        return plan
-    locs=S._ai_locations()
-    for cid,p in plan.items():
-        if p.get('src','').startswith('status'):
-            continue
-        for slot,loc in MEALS.items():
-            row=p['slots'][slot]
-            if loc in locs and not row.get('src','').startswith('event:'):
-                # A broad destination window; the existing travel and scene holds apply.
-                row.update(loc=loc,src='routine:meal',act='eat')
-    return plan
+    # Keep the original plans; meal windows are resolved by day_line.
+    return ORIG['plan'](day)
 
 def gathering_due():
-    if not option('agenda',False) or not active():
-        return ORIG['gathering']()
-    if S._ai_minute()<480:
-        return None
+    if not option('agenda',False) or not active():return ORIG['gathering']()
+    day,minute=S._ai_day_num(),S._ai_minute()
+    if day==1 and 480<=minute<1200 and not getattr(S.persistent,'ai_skip_gatherings',False) and not S._ai_time_must_sleep():
+        ws=S._ai_run_data().ai_world_state
+        plan=ws.get('camp_gathering') or {}
+        if plan.get('day')!=day:
+            plan=dict(day=1,id='lineup',status='planned',welcome=True);ws['camp_gathering']=plan
+        return plan if plan.get('status') in ('planned','called') else None
+    if minute<480:return None
     plan=ORIG['gathering']()
-    if plan and plan.get('status')=='planned':
-        plan['id']='lineup'
+    if plan and plan.get('status')=='planned':plan['id']='lineup'
     return plan
 
 def agenda_delta(day,before,after):
@@ -101,6 +93,7 @@ def spend(minutes,*args,**kwargs):
                     if minute not in seen['minutes']:
                         seen['minutes'].append(minute)
                         S._ai_notify(u'%02d:%02d · %s' % (minute//60,minute%60,name))
+                        if minute in (540,840,1080):horn()
             except Exception:
                 pass # Notification unavailable during screen teardown.
     return result
@@ -130,7 +123,7 @@ def approach(hero):
         return None
     mark['check']=now
     original=ORIG['approach'](hero)
-    if original:
+    if original and original.get('char') in S._ai_char_info() and nearby(original['char'],S._ai_hero_loc(),day,minute,5):
         mark.update(count=mark['count']+1,last=now)
         return original
     if minute<8*60 or minute>=22*60 or random.random()>=.45:
@@ -146,23 +139,357 @@ def approach(hero):
         eligible.append(cid)
     if not eligible:
         return None
-    cid=random.choice(eligible)
+    cid=weighted(eligible)
     mark.update(count=mark['count']+1,last=now)
     bg=S._ai_loc_to_bg(S._ai_where_t(cid,day,minute)['loc'],S._ai_phase_tod())
     return dict(char=cid,bg=bg,kind='call',
-                prompt=u'Персонаж сам хочет поговорить: выбери конкретный повод из его текущих дел, памяти и отношений. Предложи игроку небольшое совместное занятие или беседу. Не решай и не говори за игрока; дождись согласия.')
+                prompt=u'Персонаж сам хочет поговорить: выбери конкретный повод из его текущих дел, памяти и отношений. Предложи игроку небольшое совместное занятие или беседу. Не решай и не говори за игрока; дождись согласия. '+(INTRO_REASON.get(cid,u'') if not known_history(cid) else u''))
 
 def hub_tick():
     result=ORIG['hub']()
-    if not result and option('initiative',False) and active() and not getattr(S,'_ai_approach',None) and S._ai_hub_live():
+    if not result and option('initiative',False) and active() and S._ai_hub_live():
         try:
-            event=approach(S._ai_hero_name)
+            event=getattr(S,'_ai_approach',None)
+            if event and not nearby(event.get('char'),S._ai_hero_loc(),S._ai_day_num(),S._ai_minute(),5):
+                S._ai_approach={};event=None
+            if not event:
+                event=approach(S._ai_hero_name)
+                if event:S._ai_approach=event
             if event:
-                S._ai_approach=event
-                S._ai_notify(u'%s хочет поговорить.' % S._ai_char_info()[event['char']]['name'])
+                # Stock map returns a selected character; its approach menu offers accept/later.
+                return event['char']
         except Exception:
-            pass
+            note('hub-initiative-failed')
     return result
+
+# P4: local rules for ordinary camp scenes. No extra inference calls.
+PUBLIC=frozenset(('bg ext_square','bg int_musclub','bg ext_musclub','bg ext_clubs',
+                  'bg ext_library','bg int_library','bg ext_playground','bg ext_beach',
+                  'bg int_dining_hall_people','bg ext_stage_normal','bg ext_veranda',
+                  'bg ext_camp_entrance','bg ext_boathouse'))
+MEAL_WINDOWS=((540,570),(840,870),(1080,1110))
+DINING='bg int_dining_hall_people'
+INTRO_REASON={'us':u'Хочет познакомиться с новичком через безобидную шутку или игру.',
+              'dv':u'Любопытно, как новичок отреагирует на подколку; не заставляй его отвечать.',
+              'un':u'Тихое знакомство с новичком, без навязчивости.',
+              'sl':u'Хочет узнать новичка и помочь освоиться.',
+              'mi':u'Хочет познакомиться и поговорить о музыке.',
+              'el':u'Хочет познакомиться и рассказать о занятиях кружка.',
+              'sh':u'Хочет познакомиться по конкретному делу.',
+              'mt':u'Хочет познакомиться и уточнить дела отряда.',
+              'mz':u'Знакомство по поводу её текущих дел.',
+              'cs':u'Знакомство по поводу её текущих дел.'}
+SCENE={}
+
+def note(message):
+    try: S._ai_log_note(u'[DG-SES WORLD] '+message)
+    except Exception: pass
+
+def scene_enabled():
+    return (active() and getattr(S,'_ai_scene_t0',None) is not None
+            and not getattr(S,'_ai_secret_origin',None))
+
+def normal_scene():
+    return scene_enabled() and not getattr(S,'_ai_scene_act',None) and not getattr(S,'_ai_gs_talk_room',None)
+
+def present(focus):
+    return set(getattr(S,'_ai_order',[]) or []) | set([focus])
+
+def base(bg):
+    return S._ai_bg_base(bg or '')
+
+def is_public(bg):
+    return base(bg) in PUBLIC
+
+def known_history(cid):
+    return bool((getattr(S._ai_run_data(),'ai_full_history',{}) or {}).get(cid))
+
+def available(cid,day,minute,need=10):
+    try:
+        return S._ai_char_status(cid)=='alive' and S._ai_gs_free(cid,day,minute,need)
+    except Exception:
+        return False
+
+def weight(cid):
+    social=float(getattr(S,'_AI_PREFS',{}).get(cid,{}).get('sociality',.5))
+    return max(.05,social)*(1.8 if not known_history(cid) else 1.)
+
+def weighted(candidates):
+    rows=sorted(candidates); total=sum(weight(c) for c in rows); value=random.random()*total
+    for cid in rows:
+        value-=weight(cid)
+        if value<=0:return cid
+    return rows[-1] if rows else None
+
+def nearby(cid,loc,day,minute,radius=5):
+    if not available(cid,day,minute):return False
+    p=S._ai_where_t(cid,day,minute) or {}
+    return p.get('state','idle')=='idle' and p.get('loc') and S._ai_travel_min(p['loc'],loc)<=radius
+
+def scene_begin(*args,**kwargs):
+    SCENE.clear()
+    result=ORIG['scene_begin'](*args,**kwargs)
+    SCENE.update(day=S._ai_day_num(),last=-999,checks=-1,count=0,private=False,segment_start=S._ai_minute())
+    return result
+
+def scene_cost(turns,extra=0,activity=None):
+    old=ORIG['scene_cost'](turns,extra,activity)
+    if not option('agenda',False) or not active():return old
+    return max(old,int(5*round((10+6*max(0,int(turns))+int(extra))/5.0)))
+
+def checkpoint():
+    # Called only from the main thread at the stable input boundary. The stock
+    # scene_end already subtracts time spent from its final bill.
+    if not scene_enabled() or not option('agenda',False):return
+    now=S._ai_minute(); t0=S._ai_scene_t0
+    cost=S._ai_scene_cost(S._ai_scene_turns,S._ai_scene_extra,S._ai_scene_act)
+    target=min(t0+cost,S._AI_NIGHT_END)
+    if target<=now:return now>=S._AI_NIGHT_END
+    here=base(S._ai_bg)
+    if here in S._ai_locations():
+        S._ai_hero_set_loc(here)
+    res=S._ai_time_spend(target-now,u'scene:live')
+    SCENE.setdefault('crossed',[]).extend(res.get('crossed',[]))
+    if res.get('sleep'):SCENE['sleep']=True
+    return bool(res.get('sleep'))
+
+def scene_end(*args,**kwargs):
+    crossed=list(SCENE.get('crossed',[]))
+    try:
+        SCENE['ending']=True
+        result=ORIG['scene_end'](*args,**kwargs)
+        if isinstance(result,dict) and crossed:
+            result['crossed']=sorted(set(crossed+result.get('crossed',[])))
+        return result
+    finally:SCENE.clear()
+
+def travel(before,after):
+    a,b=base(before),base(after)
+    if scene_enabled() and a!=b and a in S._ai_locations() and b in S._ai_locations():
+        now=S._ai_minute()
+        start=min(now,SCENE.get('segment_start',now))
+        for cid in present(getattr(S,'_ai_cur_char','')):
+            if cid in S._ai_char_info() and now>start:
+                try:ORIG['hold'](cid,a,start,now,reason=u'scene:travel')
+                except Exception:note('travel-hold-failed')
+        SCENE['segment_start']=now+S._ai_travel_min(a,b)
+    return ORIG['travel'](before,after)
+
+def scene_hold(cid,loc,t0,t1,*args,**kwargs):
+    if SCENE.get('ending') and SCENE.get('segment_start') is not None:
+        t0=min(t1,max(t0,SCENE['segment_start']))
+    return ORIG['hold'](cid,loc,t0,t1,*args,**kwargs)
+
+def toggle_privacy():
+    if not normal_scene():return None
+    SCENE['private']=not SCENE.get('private',False)
+    S._ai_notify(u'Личный разговор: без случайных гостей' if SCENE['private'] else u'Обычный разговор: возможны гости')
+    return None
+
+def privacy():
+    return bool(SCENE.get('private')) or not is_public(getattr(S,'_ai_bg',''))
+
+# Explicit Russian search intents. Questions, guesses and references to prior
+# searches are not movement orders. IDs are always drawn from the actual roster.
+NAME_STEMS={'mi':u'мику','dv':u'алис','us':u'ульян','un':u'лен','sl':u'слав','el':u'электроник',
+            'sh':u'шурик','mz':u'жен','mt':u'ольг','cs':u'виол'}
+
+def mentions(text):
+    low=text.lower(); found=[]
+    for cid,info in S._ai_char_info().items():
+        stem=NAME_STEMS.get(cid,info.get('name','').lower())
+        if stem and re.search(u'(?<![а-яё])'+re.escape(stem)+u'[а-яё]*(?![а-яё])',low):found.append(cid)
+    return found
+
+def build_plan(focus,player):
+    if not normal_scene():return {}
+    low=player.lower(); here=base(S._ai_bg); day,minute=S._ai_day_num(),S._ai_minute()
+    roster=present(focus)
+    if re.search(u'наедине|разговор\\s+личный|личный\\s+разговор|без\\s+посторонних|не\\s+меша[йю]|между\\s+нами|никому\\s+не\\s+рассказывай',low):SCENE['private']=True
+    if re.search(u'позови|позов[её]м|пригласи|пригласим|пусть\\s+прид[её]т',low):
+        invite=[c for c in mentions(low) if c not in roster]
+    else:invite=[]
+    plan={'focus':focus,'here':here,'privacy':privacy(),'invite':invite,'player':player}
+    search=re.search(u'\\b(?:искать|поищ(?:ем|ём|и|ите)|найти|отыскать|поискать|ид[её]м искать|пошли искать)\\b',low)
+    # Do not interpret a negative, a recollection, or a question as travel.
+    if search and not re.search(u'\\b(?:не\\s+(?:надо|будем|хочу|пойд[её]м|ищи|искать)|вчера|раньше)\\b',low):
+        targets=[c for c in mentions(low) if c not in roster]
+        if len(targets)==1:
+            cid=targets[0]; p=S._ai_where_t(cid,day,minute) or {}; dest=p.get('to') if p.get('state')=='walk' else p.get('loc')
+            # Never reveal or send the player into a private/unavailable location.
+            if dest not in PUBLIC or not available(cid,day,minute):
+                prefs=getattr(S,'_AI_PREFS',{}).get(cid,{}).get('favorite_places',[])
+                dest=next((x for x in prefs if x in PUBLIC and x in S._ai_locations()),'bg ext_square')
+            if dest in S._ai_locations():
+                plan['search']=(cid,dest)
+                return plan
+    if not option('initiative',False) or plan['privacy'] or invite or minute<480 or minute>=1320:return plan
+    turns=getattr(S,'_ai_scene_turns',0)
+    if turns<3 or SCENE.get('count',0)>=2 or turns-SCENE.get('last',-999)<6 or turns==SCENE.get('checks'):
+        return plan
+    SCENE['checks']=turns
+    if random.random()>=.45:return plan
+    candidates=[c for c in S._ai_char_info() if c not in roster and nearby(c,here,day,minute,5)]
+    if candidates:plan['guest']=weighted(candidates)
+    return plan
+
+def gen_start(char,hist,player_text,hero_name,tod,*args,**kwargs):
+    SCENE['plan']={}
+    try:
+        SCENE['plan']=build_plan(char,player_text)
+        if SCENE['plan']:SCENE['plan']['check']=bool(kwargs.get('check') or (args and args[0]))
+    except Exception:note('plan-failed')
+    return ORIG['gen'](char,hist,player_text,hero_name,tod,*args,**kwargs)
+
+def prompt_hint(char,text):
+    p=SCENE.get('plan',{})
+    if p.get('focus')!=char or (p.get('player')!=text and not p.get('check')):return u''
+    notes=[]
+    gather=S._ai_run_data().ai_world_state.get('camp_gathering') or {}
+    if gather.get('welcome') and gather.get('day')==S._ai_day_num() and base(getattr(S,'_ai_bg',''))=='bg ext_square' and getattr(S,'_ai_scene_turns',0)<2:
+        notes.append(u'Первая линейка: вожатая представляет новичка отряду, не заставляй всех говорить одновременно.')
+    if p.get('privacy'):notes.append(u'Личная беседа: не вводи незваных посторонних; только уже присутствующие и явно приглашённые могут участвовать.')
+    if p.get('guest'):
+        cid=p['guest'];notes.append(u'Локальный план лагеря: %s (%s) находится поблизости и подходит по собственному делу. Покажи enter, затем естественную короткую реплику или реакцию; не заставляй героя отвечать. %s' % (S._ai_char_info()[cid]['name'],cid,INTRO_REASON.get(cid,u'') if not known_history(cid) else u''))
+    if p.get('search'):
+        cid,dest=p['search'];notes.append(u'Игрок хочет искать %s. Если собеседник согласен идти, используй команду scene с точным background %s — это вероятное публичное место поиска, не гарантия присутствия. Не придумывай, что персонаж найден; движок проверит присутствие. Если собеседник отказывается, не перемещай группу.'%(S._ai_char_info()[cid]['name'],S._ai_loc_to_bg(dest,S._ai_phase_tod())))
+    if option('agenda',False):
+        now=S._ai_minute(); meal=next((a for a,b in MEAL_WINDOWS if a<=now<b),None)
+        if meal is not None and p.get('here')!=DINING:notes.append(u'Сейчас по лагерному распорядку приём пищи. Если уместно, собеседник может предложить сходить в столовую; решение оставь игроку.')
+    return (u'\n[ЛОКАЛЬНЫЕ ПРАВИЛА СЦЕНЫ — не реплика игрока]\n'+u'\n'.join(notes)) if notes else u''
+
+def prepare(result,focus):
+    value=ORIG['prepare'](result,focus)
+    if active():enable_outfits()
+    p=SCENE.pop('plan',{})
+    if not isinstance(value,dict) or not isinstance(value.get('messages'),list) or value.get('error') or p.get('focus')!=focus:return value
+    msgs=value['messages']; roster=present(focus); day,minute=S._ai_day_num(),S._ai_minute(); here=p['here']; accepted=set(roster); kept=[]; rejected=set(); guest=p.get('guest'); search=p.get('search'); arrived=False
+    if search and not any(m.get('type') in ('scene','end_scene') for m in msgs if isinstance(m,dict)) and not (value.get('world_update') or {}).get('end_scene'):
+        # An affirmative reply from the current companion can implement the
+        # agreed search even when the model forgot the scene cue. Never infer
+        # agreement from a question or a refusal.
+        replies=[m.get('text','').strip().lower() for m in msgs if isinstance(m,dict) and m.get('type')=='speech' and m.get('speaker')==focus]
+        yes=any(re.match(u'^[—– -]*(?:давай|пойд[её]м|пошли|хорошо|ладно|соглас[её]н[а]?)(?:[,.! ]|$)',t) and not re.search(u'не\\s+(?:пойд|хочу|мож|надо)|но\\s+не|[?]',t) for t in replies)
+        if yes:
+            msgs=list(msgs)+[dict(type='scene',background=S._ai_loc_to_bg(search[1],S._ai_phase_tod()))]
+    for m in msgs:
+        if not isinstance(m,dict):continue
+        kind=m.get('type','speech'); cid=m.get('speaker')
+        if kind=='scene':
+            destination=base(m.get('background',''))
+            if destination in S._ai_locations():
+                minute+=S._ai_travel_min(here,destination);here=destination
+                if search and here==search[1]:arrived=True
+        if kind in ('enter','speech') and cid in S._ai_char_info() and cid not in accepted:
+            allow=((cid in p.get('invite',[]) or (not p.get('privacy') and is_public(here))) and nearby(cid,here,day,minute,5))
+            if search and cid==search[0]:allow=arrived and nearby(cid,here,day,minute,0)
+            if not allow:rejected.add(cid);continue
+            if kind=='speech':kept.append(dict(type='enter',speaker=cid,emotion='normal',outfit=S._ai_default_outfit(cid)))
+            accepted.add(cid)
+        if kind in ('event','nvl') and rejected:
+            try:
+                if set(S._ai_ce_scene_entries(m)) & rejected:continue
+            except Exception:pass
+        if kind=='leave':
+            if cid not in accepted:continue
+            accepted.discard(cid)
+        kept.append(m)
+    if guest and guest not in accepted and guest not in rejected and is_public(here) and not p.get('privacy') and focus in accepted and not any(m.get('type') in ('scene','end_scene') for m in kept) and not (value.get('world_update') or {}).get('end_scene') and nearby(guest,here,day,minute,5):
+        kept.append(dict(type='enter',speaker=guest,emotion='normal',outfit=S._ai_default_outfit(guest)))
+        kept.append(dict(type='event',text=u'%s подходит к вам, на секунду задержавшись рядом.'%S._ai_char_info()[guest]['name']))
+        accepted.add(guest)
+    if guest and guest in accepted and guest not in roster:
+        SCENE['count']=SCENE.get('count',0)+1;SCENE['last']=getattr(S,'_ai_scene_turns',0)
+        note('guest-arrived '+guest)
+    if search and arrived and not any(m.get('type')=='end_scene' for m in kept) and not (value.get('world_update') or {}).get('end_scene'):
+        cid=search[0]
+        if cid not in accepted and nearby(cid,here,day,minute,0):
+            kept.append(dict(type='enter',speaker=cid,emotion='normal',outfit=S._ai_default_outfit(cid)))
+            kept.append(dict(type='event',text=u'Здесь оказался тот, кого вы искали: %s.'%S._ai_char_info()[cid]['name']))
+        elif cid not in accepted:
+            kept.append(dict(type='event',text=u'Того, кого вы ищете, здесь сейчас не видно.'))
+    value['messages']=kept
+    return value
+
+class SceneOutfits(dict):
+    def setdefault(self,cid,outfit=None):
+        allowed=S._ai_char_info().get(cid,{}).get('outfits',())
+        if outfit in allowed:
+            # A swimsuit is only appropriate at the beach, waterfront or in an
+            # explicitly changed outfit context. Other known outfits are allowed.
+            waterside=base(getattr(S,'_ai_bg','')) in ('bg ext_beach','bg ext_boathouse','bg ext_island')
+            if outfit!='swim' or waterside:
+                self[cid]=outfit
+        if cid not in self:self[cid]=S._ai_default_outfit(cid) if cid in S._ai_char_info() else outfit
+        return self[cid]
+
+def enable_outfits():
+    old=getattr(S,'_ai_scene_outfits',None)
+    if isinstance(old,dict) and not isinstance(old,SceneOutfits):S._ai_scene_outfits=SceneOutfits(old)
+
+# Exact meal windows layered over the stock time-line: preserve explicit holds,
+# absent/medical states and original scheduled activities.
+def meal_window(t):
+    return next(((a,b) for a,b in MEAL_WINDOWS if a<=t<b),None)
+
+def day_line(cid,day):
+    rows=ORIG['day_line'](cid,day)
+    if not option('agenda',False) or not active() or not rows or DINING not in S._ai_locations():return rows
+    ws=S._ai_run_data().ai_world_state
+    try:
+        if S._ai_char_status(cid)!='alive':return rows
+        holds=[(d.get('t0',0),d.get('t1',0)) for d in (ws.get('dev',{}).get(str(day),[]) or []) if d.get('who')==cid and d.get('kind')=='hero']
+        if getattr(S,'_ai_scene_t0',None) is not None and day==S._ai_day_num() and cid in present(getattr(S,'_ai_cur_char','')):
+            # Current conversation has priority over the routine, an NPC may leave naturally.
+            return rows
+        out=list(rows)
+        for start,end in MEAL_WINDOWS:
+            if any(a<end and b>start for a,b in holds):continue
+            inside=[r for r in out if r[0]<end and r[1]>start]
+            if not inside or any(r[2]=='absent' for r in inside):continue
+            if not any(r[0]<=start<r[1] for r in inside):continue
+            before=next((r for r in out if r[0]<=start<r[1]),None)
+            after=next((r for r in out if r[0]<=end<r[1]),None)
+            if not before or not after or before[2]!='idle' or after[2]!='idle':continue
+            origin,dest=before[3],after[3]
+            depart=max(before[0],start-S._ai_travel_min(origin,DINING))
+            returned=min(after[1],end+S._ai_travel_min(DINING,dest))
+            if any(a<returned and b>depart for a,b in holds):continue
+            replaced=[]
+            for a,b,st,fr,to in out:
+                if b<=depart or a>=returned:replaced.append((a,b,st,fr,to));continue
+                if a<depart:replaced.append((a,depart,st,fr,to))
+                if b>returned:replaced.append((returned,b,st,fr,to))
+            if depart<start:replaced.append((depart,start,'walk',origin,DINING))
+            replaced.append((start,end,'idle',DINING,DINING))
+            if returned>end:replaced.append((end,returned,'walk',DINING,dest))
+            out=sorted(replaced)
+        return out
+    except Exception:return rows
+
+def npc_act(cid,day=None,t=None):
+    value=ORIG['npc_act'](cid,day,t)
+    now=S._ai_minute() if t is None else t
+    d=S._ai_day_num() if day is None else day
+    window=meal_window(now)
+    if option('agenda',False) and active() and window and isinstance(value,dict) and S._ai_where_t(cid,d,now).get('loc')==DINING and value.get('src') not in ('status','health'):
+        value=dict(value,act='eat',loc=DINING,t0=window[0],t1=window[1],src='routine:meal')
+    return value
+
+def gathering_call(plan):
+    result=ORIG['gathering_call'](plan)
+    if option('agenda',False) and active() and plan.get('day')==1 and plan.get('groups'):
+        all_members=[c for g in plan['groups'] for c in g]
+        plan['groups']=[sorted(set(all_members),key=lambda c:(c!='mt',c))]
+    return result
+
+def horn():
+    # Reuse an available local signal (no new audio/provider request).
+    try:
+        engine=S.renpy
+        for path in (getattr(S,'sfx_dinner_horn_processed',None),'sound/sfx/dinner_horn_processed.ogg','sound/sfx/dinner_horn.ogg'):
+            if isinstance(path,(type(u''),type(''))) and engine.loadable(path):engine.sound.play(path);return
+    except Exception:pass
 
 def replace_file(src,dst):
     if hasattr(os,'replace'):
@@ -316,7 +643,12 @@ def install(store,python=None):
     hooks={'weave':('_ai_weave_days',weave_days),'plan':('_ai_sched_make_plan',schedule),'gathering':('_ai_gathering_due',gathering_due),
            'spend':('_ai_time_spend',spend),'sleep':('_ai_time_sleep',sleep),
            'approach':('_ai_pick_random_scene',approach),'hub':('_ai_hub_tick',hub_tick),'read':('_ai_read_json_save',read_save),
-           'write':('_ai_write_json_save',write_save)}
+           'write':('_ai_write_json_save',write_save),
+           'scene_begin':('_ai_scene_begin',scene_begin),'scene_end':('_ai_scene_end',scene_end),
+           'scene_cost':('_ai_scene_cost',scene_cost),'gen':('_ai_gen_start',gen_start),
+           'prepare':('_ai_prepare_dialogue_response',prepare),'day_line':('_ai_day_line',day_line),
+           'npc_act':('_ai_npc_act',npc_act),'gathering_call':('_ai_gathering_call',gathering_call),
+           'travel':('_ai_weave_travel',travel),'hold':('_ai_sched_scene_hold',scene_hold)}
     for key,(attr,func) in hooks.items():
         original=getattr(S,attr,None)
         if original is not None and original is not func:

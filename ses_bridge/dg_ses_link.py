@@ -86,6 +86,9 @@ def talk_call_screen(name,*args,**kwargs):
     # Secondary prompts (such as gifting an item) keep their own semantics.
     if kwargs.get('pending') or (len(args)>1 and args[1]):
         return _talk_original(name,*args,**kwargs)
+    try:
+        if dg_ses_world.checkpoint():return 'leave'
+    except Exception:dg_ses_world.note('clock-checkpoint-failed')
     _talk_open=True
     shown=False
     try:
@@ -423,11 +426,18 @@ def ready():
 
 def request(char,*args,**kwargs):
     previous=getattr(TLS,'actor',None)
+    previous_hint=getattr(TLS,'scene_hint',None)
     TLS.actor=char
+    TLS.scene_hint=None
     try:
+        try:
+            player=args[1] if len(args)>1 else kwargs.get('player_input','')
+            TLS.scene_hint=dg_ses_world.prompt_hint(char,player)
+        except Exception:pass
         return _request(char,*args,**kwargs)
     finally:
         TLS.actor=previous
+        TLS.scene_hint=previous_hint
 
 def portal(body,timeout=75,candidate=''):
     # Candidate is deliberately never read, saved, tested or forwarded.
@@ -443,6 +453,11 @@ def portal(body,timeout=75,candidate=''):
         # Background helpers can run inside a dialogue. Tag explicitly.
         if getattr(TLS,'channel',None) is not None:
             actor=None
+        hint=getattr(TLS,'scene_hint',None)
+        if actor and hint:
+            # Keep the player's exact words unchanged. The local rule is system context.
+            msgs=payload.get('messages',[])
+            if msgs and msgs[0].get('role')=='system':msgs[0]['content']+=hint
         day=_store._ai_day_num() if actor else 1
         job=dict(op='generate',payload=payload,actor=actor,day=day,source=actor_source(actor),model=state['preferred'] if actor or probe else (state['background_model'] or state['preferred']),economy=state['economy'] and not probe,probe=probe)
         response=run(job,max(90,min(240,int(timeout)*3)))
@@ -524,6 +539,10 @@ def install(store,config):
     _python=_read('bridge.json')['python']
     if not os.path.isabs(_python) or not os.path.isfile(_python):
         raise RuntimeError('Python 3 missing. Run SES Connect installer again.')
+    # New P4 installs default to the live camp; explicit existing choices remain.
+    for key in ('agenda','initiative'):
+        attr='dg_ses_'+key
+        if getattr(store.persistent,attr,None) is None:setattr(store.persistent,attr,True)
     dg_ses_world.install(store,_python)
     source=getattr(store.persistent,'dg_ses_voice',None)
     state['source']=source if source in SOURCE_NAMES else 'off'

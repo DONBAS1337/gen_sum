@@ -252,7 +252,7 @@ class BridgeTests(unittest.TestCase):
         self.assertEqual(self.store._ai_sched_make_plan(3)['mi']['slots'][1]['loc'],'test')
         world.configure('agenda',None)
         plan=self.store._ai_sched_make_plan(4)
-        self.assertEqual(plan['mi']['slots'][1]['loc'],'bg int_dining_hall_people')
+        self.assertEqual(plan['mi']['slots'][1]['loc'],'test')
         self.assertEqual(plan['el']['slots'][1],{})
         self.assertEqual(world.agenda_delta(3,539,541),[(540,'Завтрак')])
         self.assertTrue(self.store._ai_write_json_save('slot'))
@@ -290,6 +290,70 @@ class BridgeTests(unittest.TestCase):
             self.assertEqual(world.approach('test')['char'],'mi')
             self.assertIsNone(world.approach('test'))
         self.assertEqual(data.ai_world_state['dg_ses_initiative']['count'],1)
+
+    def test_p4_scene_privacy_search_outfit_and_meals(self):
+        w=link.dg_ses_world
+        st=self.store
+        st.persistent.dg_ses_agenda=True
+        st.persistent.dg_ses_initiative=True
+        st._ai_wm_custom=lambda:False
+        st._ai_day_num=lambda:2
+        st._ai_minute=lambda:800
+        st._ai_scene_t0=780
+        st._ai_scene_turns=5
+        st._ai_scene_extra=0
+        st._ai_scene_act=None
+        st._ai_bg='bg int_musclub'
+        st._ai_order=['mi']
+        st._ai_char_info=lambda:{'mi':{'name':'Мику','outfits':['pioneer','swim']},'dv':{'name':'Алиса','outfits':['pioneer']}}
+        st._ai_char_status=lambda c:'alive'
+        st._ai_gs_free=lambda c,d,t,n:True
+        st._ai_where_t=lambda c,d,t:{'state':'idle','loc':'bg ext_square' if c=='dv' else st._ai_bg}
+        st._ai_bg_base=lambda bg:bg
+        st._ai_travel_min=lambda a,b:0 if a==b else 4
+        st._ai_locations=lambda:{x:{} for x in ('bg int_musclub','bg ext_square','bg int_dining_hall_people','bg ext_beach','bg ext_path')}
+        st._ai_phase_tod=lambda:'day'
+        st._ai_loc_to_bg=lambda loc,tod:loc
+        st._ai_default_outfit=lambda c:'pioneer'
+        st._ai_scene_outfits={}
+        st._ai_run_data=lambda:SimpleNamespace(ai_world_state={},ai_full_history={})
+        st._ai_log_note=Mock()
+        st._ai_prepare_dialogue_response=lambda value,focus:value
+        st._ai_scene_cost=lambda turns,extra=0,activity=None:min(120,10+6*turns)+extra
+        st._ai_day_line=lambda c,d:[(420,1500,'idle','bg ext_square','bg ext_square')]
+        w.install(st)
+        with patch.dict(w.SCENE,{},clear=True),patch.object(w.random,'random',return_value=0):
+            plan=w.build_plan('mi','Привет')
+            self.assertEqual(plan['guest'],'dv')
+            w.SCENE['plan']=plan
+            result=w.prepare({'messages':[{'type':'speech','speaker':'mi','text':'Привет'}]},'mi')
+            self.assertIn('dv',[m.get('speaker') for m in result['messages'] if m['type']=='enter'])
+            st._ai_bg='bg ext_path'
+            w.SCENE['plan']=w.build_plan('mi','Поговорим наедине')
+            self.assertTrue(w.SCENE['plan']['privacy'])
+            result=w.prepare({'messages':[{'type':'enter','speaker':'dv'},{'type':'speech','speaker':'dv','text':'Привет'}]},'mi')
+            self.assertFalse(result['messages'])
+            w.SCENE.clear();st._ai_bg='bg int_musclub'
+            plan=w.build_plan('mi','Давай пойдём искать Алису')
+            self.assertEqual(plan['search'],('dv','bg ext_square'))
+            w.SCENE['plan']=plan
+            result=w.prepare({'messages':[{'type':'speech','speaker':'mi','text':'Давай, пошли.'}]},'mi')
+            self.assertTrue(any(m['type']=='scene' for m in result['messages']))
+            self.assertTrue(any(m['type']=='enter' and m['speaker']=='dv' for m in result['messages']))
+            w.SCENE['plan']=plan
+            result=w.prepare({'messages':[{'type':'speech','speaker':'mi','text':'Нет, не хочу.'}]},'mi')
+            self.assertFalse(any(m['type']=='scene' for m in result['messages']))
+            self.assertNotIn('search',w.build_plan('mi','Не будем искать Алису'))
+            st._ai_bg='bg ext_beach'
+            self.assertEqual(st._ai_scene_outfits.setdefault('mi','pioneer'),'pioneer')
+            self.assertEqual(st._ai_scene_outfits.setdefault('mi','swim'),'swim')
+            self.assertEqual(st._ai_scene_outfits.setdefault('mi','invalid'),'swim')
+            self.assertEqual(st._ai_scene_cost(50),310)
+            st._ai_scene_t0=None
+            rows=st._ai_day_line('dv',2)
+            self.assertIn((840,870,'idle',w.DINING,w.DINING),rows)
+            self.assertIn((836,840,'walk','bg ext_square',w.DINING),rows)
+            self.assertTrue(all(a[1]==b[0] for a,b in zip(rows,rows[1:])))
 
     def test_external_save_unicode_and_invalid_snapshot(self):
         world=link.dg_ses_world
@@ -476,7 +540,7 @@ class BridgeTests(unittest.TestCase):
         with patch.object(installer.hashlib,'sha256',side_effect=[Mock(hexdigest=lambda d=d:d) for d in manifest.values()]*4):
             installer.apply(self.game.parent)
             installer.apply(self.game)
-            self.assertIn('P3.2 OK',installer.apply(self.game,'doctor'))
+            self.assertIn('P4.0 OK',installer.apply(self.game,'doctor'))
             with patch.object(installer,'health',side_effect=ValueError('bad Python')):
                 with self.assertRaises(ValueError):
                     installer.apply(self.game)
