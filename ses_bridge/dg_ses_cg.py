@@ -17,8 +17,27 @@ DEFAULT_URL='http://127.0.0.1:8189'
 LIMITS={'rare':1,'normal':3,'often':5}
 MODELS=('gpt-image-2.6-flare','gpt-image-2.6-sunburst')
 
+def valid_url(value):
+    if not isinstance(value,type(u'')) or not value.strip() or len(value)>300:return False
+    try:
+        try:from urlparse import urlsplit
+        except ImportError:from urllib.parse import urlsplit
+        p=urlsplit(value.strip())
+        if p.port is not None and not 1<=p.port<=65535:return False
+        return bool(p.scheme in ('http','https') and p.hostname and not p.username and not p.password
+                    and not p.query and not p.fragment and p.path in ('','/'))
+    except (ValueError,TypeError,UnicodeError):return False
+
 def option(name,default):
-    return getattr(S.persistent,'dg_ses_cg_'+name,default) if S is not None else default
+    # Ren'Py persistent.__getattr__ returns None for unset fields, even when
+    # getattr receives a non-None default. Validate persisted values on every
+    # read, including values from an older or partially initialized install.
+    value=getattr(S.persistent,'dg_ses_cg_'+name,None) if S is not None else None
+    if name=='url':return value.strip().rstrip('/') if valid_url(value) else default
+    choices={'provider':('off','wayward','openai'),'frequency':tuple(LIMITS),'model':MODELS}.get(name)
+    if choices is not None:
+        return value if isinstance(value,type(u'')) and value in choices else default
+    return default if value is None else value
 
 def provider():
     p=option('provider','off');return p if p in ('off','wayward','openai') else 'off'
@@ -28,15 +47,9 @@ def configure(name,value):
         reset(); S.persistent.dg_ses_cg_provider=value
     elif name=='frequency' and value in LIMITS:S.persistent.dg_ses_cg_frequency=value
     elif name=='model' and value in MODELS:S.persistent.dg_ses_cg_model=value
-    elif name=='url' and isinstance(value,type(u'')) and len(value)<=300:
-        try:
-            try:from urlparse import urlsplit
-            except ImportError:from urllib.parse import urlsplit
-            p=urlsplit(value.strip())
-            if p.scheme not in ('http','https') or not p.hostname or p.username or p.password or p.query or p.fragment or p.path not in ('','/'):
-                raise ValueError()
-            S.persistent.dg_ses_cg_url=value.strip().rstrip('/')
-        except Exception:return u'Укажи адрес HTTP(S) без пути, логина или пароля.'
+    elif name=='url':
+        if not valid_url(value):return u'Укажи адрес HTTP(S) без пути, логина или пароля.'
+        S.persistent.dg_ses_cg_url=value.strip().rstrip('/')
     else:return u'Настройка не изменена.'
     return u'Настройки CG сохранены.'
 

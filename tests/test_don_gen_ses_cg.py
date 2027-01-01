@@ -77,6 +77,29 @@ class CGTests(unittest.TestCase):
         self.assertEqual(cg.split_response(bad),(bad,None))
         cg.install(SimpleNamespace(persistent=SimpleNamespace()),sys.executable)
         self.assertEqual(cg.prompt_hint(),'')
+    def test_renpy_persistent_unset_settings(self):
+        class RenpyPersistent:
+            def __getattr__(self,name):return None
+        st=SimpleNamespace(persistent=RenpyPersistent())
+        cg.install(st,sys.executable)
+        cg.configure('provider','wayward')
+        self.assertEqual('Сервер: '+cg.option('url',cg.DEFAULT_URL),'Сервер: http://127.0.0.1:8189')
+        self.assertEqual(cg.base_job(),dict(provider='wayward',url=cg.DEFAULT_URL,model=cg.MODELS[0]))
+        self.assertEqual(cg.limit(),3)
+        st.persistent.dg_ses_cg_frequency=[]
+        st.persistent.dg_ses_cg_model=None
+        st.persistent.dg_ses_cg_url=42
+        self.assertEqual(cg.limit(),3)
+        self.assertEqual(cg.base_job()['url'],cg.DEFAULT_URL)
+        self.assertEqual(cg.base_job()['model'],cg.MODELS[0])
+        self.assertIn('Укажи адрес',cg.configure('url','http://localhost:99999'))
+        cg.configure('url','http://127.0.0.1:9191/')
+        self.assertEqual(cg.base_job()['url'],'http://127.0.0.1:9191')
+        cg.configure('frequency','often')
+        self.assertEqual(cg.limit(),5)
+        cg.configure('provider','openai')
+        self.assertEqual(cg.base_job()['model'],cg.MODELS[0])
+
     def test_budget_and_stale_result(self):
         st=SimpleNamespace(persistent=SimpleNamespace(dg_ses_cg_provider='wayward',dg_ses_cg_frequency='rare'),_ai_day_num=lambda:1,_ai_minute=lambda:500,_ai_bg='bg camp',_ai_scene_turns=1)
         ws={'world_seed':123};st._ai_run_data=lambda:SimpleNamespace(ai_world_state=ws,ai_full_history={})

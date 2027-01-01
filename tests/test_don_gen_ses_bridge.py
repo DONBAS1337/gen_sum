@@ -540,7 +540,7 @@ class BridgeTests(unittest.TestCase):
         with patch.object(installer.hashlib,'sha256',side_effect=[Mock(hexdigest=lambda d=d:d) for d in manifest.values()]*4):
             installer.apply(self.game.parent)
             installer.apply(self.game)
-            self.assertIn('P5.0-alpha1 OK',installer.apply(self.game,'doctor'))
+            self.assertIn('P5.0-alpha2 OK',installer.apply(self.game,'doctor'))
             with patch.object(installer,'health',side_effect=ValueError('bad Python')):
                 with self.assertRaises(ValueError):
                     installer.apply(self.game)
