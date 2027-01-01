@@ -42,13 +42,13 @@ def files():
     for name in MODULES:
         yield HERE.parent/'don_gen'/name, 'worker/'+name
     for src,target in [('connector.rpy.in','connector.rpy'),('dg_ses_link.py','dg_ses_link.py'),('dg_ses_world.py','dg_ses_world.py'),
-                       ('dg_ses_cg.py','dg_ses_cg.py'),('dg_ses_story.py','dg_ses_story.py'),('cg_worker.py','worker/cg_worker.py'),('worker.py','worker/worker.py'),('v28.json','v28.json')]:
+                       ('dg_ses_cg.py','dg_ses_cg.py'),('dg_ses_story.py','dg_ses_story.py'),('dg_ses_psychology.py','dg_ses_psychology.py'),('cg_worker.py','worker/cg_worker.py'),('worker.py','worker/worker.py'),('v28.json','v28.json')]:
         yield HERE/src,target
 
 def health(dest):
     meta=json.loads((dest/'bridge.json').read_text(encoding='utf-8'))
-    if meta.get('owner')!=MARKER or meta.get('version')!='P6.0-alpha2':
-        raise ValueError('Нужно обновить адаптер до P6.0-alpha2.')
+    if meta.get('owner')!=MARKER or meta.get('version')!='P6.0-beta1':
+        raise ValueError('Нужно обновить адаптер до P6.0-beta1.')
     for source,name in files():
         if source.read_bytes()!=(dest/name).read_bytes():
             raise ValueError('Переустанови адаптер. Отличается '+name)
@@ -59,8 +59,8 @@ def health(dest):
         proc=subprocess.run([sys.executable,'-I','-B',str(dest/'worker'/'worker.py')],
                             input=b'{"op":"health"}',stdout=subprocess.PIPE,
                             stderr=subprocess.DEVNULL,timeout=20)
-        if proc.returncode or json.loads(proc.stdout)!=dict(ok=True,version='P6.0-alpha2'):
-            raise ValueError('Не удалось запустить локальный модуль P6.0-alpha2.')
+        if proc.returncode or json.loads(proc.stdout)!=dict(ok=True,version='P6.0-beta1'):
+            raise ValueError('Не удалось запустить локальный модуль P6.0-beta1.')
     except subprocess.TimeoutExpired:
         raise ValueError('Локальный модуль не ответил за 20 секунд.')
 
@@ -104,7 +104,7 @@ def apply(path, mode='install'):
             raise ValueError('Адаптер не установлен.')
         health(dest)
         save_probe(game,dest)
-        return 'SES Connect P6.0-alpha2 OK. Проверены SES, файлы адаптера, запуск Python без сети и запись тестового сейва.'
+        return 'SES Connect P6.0-beta1 OK. Проверены SES, файлы адаптера, запуск Python без сети и запись тестового сейва.'
     if mode=='remove' and not dest.exists():
         return 'Адаптер уже удалён.'
     if mode not in ('install','remove'):
@@ -119,7 +119,7 @@ def apply(path, mode='install'):
             (stage/'worker').mkdir()
             for source,target in files():
                 shutil.copyfile(str(source),str(stage/target))
-            (stage/'bridge.json').write_text(json.dumps(dict(owner=MARKER,version='P6.0-alpha2',python=sys.executable)),encoding='utf-8')
+            (stage/'bridge.json').write_text(json.dumps(dict(owner=MARKER,version='P6.0-beta1',python=sys.executable)),encoding='utf-8')
             for script in stage.rglob('*.py'):
                 compile(script.read_bytes(),str(script),'exec')
             health(stage)

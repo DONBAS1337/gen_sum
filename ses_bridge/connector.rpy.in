@@ -68,7 +68,7 @@ screen dgsc_settings(note):
         align (.5,.5) xsize 1320 ysize 950 padding (54,36)
         vbox:
             spacing 10 xsize 1212
-            text u"SES   /   ChatGPT    ·    P6.0-alpha2" size 48 color "#fff0c8"
+            text u"SES   /   ChatGPT    ·    P6.0-beta1" size 48 color "#fff0c8"
             text (u"Вход сохранён  ·  "+(dgsc["preferred"] or dgsc["model"] or u"модель выбирается автоматически") if dgsc["auth"] else u"Войди в ChatGPT через браузер") size 29 color "#97eee1"
             text u"Игровые реплики, состояние мира и фоновые задания отправляются в ChatGPT. Сетевой чат игроков отключён. Ключ SES здесь не нужен." size 25 color "#e3eced"
             hbox:
@@ -311,6 +311,10 @@ screen dgsc_tuning(note):
                 textbutton u"Фоновая модель" style "dgsc_button" action Return("background")
                 textbutton u"Генерация CG" style "dgsc_button" action Return("cg")
                 textbutton (u"Сюжет: вкл." if w.option("story",True) else u"Сюжет: SES") style "dgsc_button" action Return("story")
+            hbox:
+                spacing 12
+                textbutton (u"Психология: вкл." if w.option("psychology",True) else u"Психология: выкл.") style "dgsc_button" action Return("psychology")
+                textbutton u"Состояние NPC" style "dgsc_button" action Return("psych_view")
             text (u"Модель фона: "+(st["background_model"] or u"как в диалогах")) size 24 color "#e3eced"
             text u"Расход за запуск · токены из ответов сервера" size 28 color "#fff0c8"
             for name, row in dg_ses_link.usage_rows():
@@ -330,10 +334,12 @@ label dgsc_tune_menu:
         $ dgsc_tune_action = _return
         if dgsc_tune_action == "economy":
             $ dgsc_tune_note = dg_ses_link.toggle_economy()
-        elif dgsc_tune_action in ("agenda","initiative","story"):
+        elif dgsc_tune_action in ("agenda","initiative","story","psychology"):
             $ dgsc_tune_note = dg_ses_link.dg_ses_world.configure(dgsc_tune_action,None)
         elif dgsc_tune_action in ("days_7","days_14","days_21","days_30","days_60"):
             $ dgsc_tune_note = dg_ses_link.dg_ses_world.configure("days",int(dgsc_tune_action[5:]))
+        elif dgsc_tune_action == "psych_view":
+            call screen dgsc_psychology
         elif dgsc_tune_action == "cg":
             call dgsc_cg_menu
         elif dgsc_tune_action == "background":
@@ -404,3 +410,28 @@ label dgsc_cg_menu:
             $ dgsc_cg_note = dg_ses_link.dg_ses_cg.configure(*dgsc_cg_choice)
         else:
             return
+
+# Optional read-only diagnostics. Hidden from the ordinary conversation screen.
+screen dgsc_psychology():
+    modal True
+    zorder 252
+    key "K_ESCAPE" action Return("back")
+    key "rollback" action NullAction()
+    add Solid("#081820fa")
+    frame:
+        background Solid("#14313b") align (.5,.5) xsize 1460 padding (45,35)
+        vbox:
+            spacing 18 xsize 1370
+            text u"Состояние персонажей" size 44 color "#fff0c8"
+            text u"Диагностика сюжетного движка · не часть знаний игрока" size 23 color "#97eee1"
+            $ dgsc_psych_rows = dg_ses_link.dg_ses_world.psychology_rows()
+            viewport:
+                ysize 570 mousewheel True draggable True scrollbars "vertical"
+                vbox:
+                    spacing 14 xsize 1280
+                    for npc_name, state_text in dgsc_psych_rows:
+                        text npc_name size 29 color "#fff0c8"
+                        text state_text size 23 color "#e3eced"
+                    if not dgsc_psych_rows:
+                        text u"Нет принятых диалогов с активной психологией или режим отключён." size 24 color "#e3eced"
+            textbutton u"Назад" style "dgsc_button" action Return("back")

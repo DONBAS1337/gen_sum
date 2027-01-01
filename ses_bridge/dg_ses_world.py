@@ -12,6 +12,7 @@ import sys
 if __name__!='__main__':
     import dg_ses_cg
     import dg_ses_story
+    import dg_ses_psychology
 
 DAYS=(7,14,21,30,60)
 AGENDA=((420,u'Подъём'),(450,u'Зарядка'),(480,u'Линейка'),(540,u'Завтрак'),(600,u'Занятия'),
@@ -32,8 +33,8 @@ def configure(key,value):
         S.persistent.dg_ses_days=value
         S._AI_SHIFT_DAYS=value
         return u'Длина смены для всех сохранений: %d дней.' % value
-    if key in ('agenda','initiative','story'):
-        val=not option(key,key=='story')
+    if key in ('agenda','initiative','story','psychology'):
+        val=not option(key,key in ('story','psychology'))
         setattr(S.persistent,'dg_ses_'+key,val)
         return u'Включено.' if val else u'Выключено.'
     return u'Нет изменений.'
@@ -221,13 +222,21 @@ def weight(cid):
         if story_active():
             ws=S._ai_run_data().ai_world_state
             if dg_ses_story.open_threads(ws,cid) or dg_ses_story.intention(ws,cid):base_weight*=1.35
+            if psychology_active():base_weight*=dg_ses_psychology.initiative_factor(ws,cid,S._ai_day_num(),S._ai_minute())
     except Exception:pass
     return base_weight
 
-def weighted(candidates):
-    rows=sorted(candidates); total=sum(weight(c) for c in rows); value=random.random()*total
+def weighted(candidates,focus=None):
+    rows=sorted(candidates)
+    weights=dict((c,weight(c)) for c in rows)
+    try:
+        if focus and psychology_active():
+            ws=S._ai_run_data().ai_world_state
+            for c in rows:weights[c]*=dg_ses_psychology.pair_factor(ws,focus,c)
+    except Exception:pass
+    total=sum(weights.values()); value=random.random()*total
     for cid in rows:
-        value-=weight(cid)
+        value-=weights[cid]
         if value<=0:return cid
     return rows[-1] if rows else None
 
@@ -343,12 +352,16 @@ def build_plan(focus,player):
     SCENE['checks']=turns
     if random.random()>=.45:return plan
     candidates=[c for c in S._ai_char_info() if c not in roster and nearby(c,here,day,minute,5)]
-    if candidates:plan['guest']=weighted(candidates)
+    if candidates:plan['guest']=weighted(candidates,focus)
     return plan
 
 def gen_start(char,hist,player_text,hero_name,tod,*args,**kwargs):
     SCENE.pop('story_pending',None)
+    SCENE.pop('psych_before',None)
     SCENE['plan']={}
+    try:
+        if psychology_active() and normal_scene():SCENE['psych_before']=psych_snapshot(char)
+    except Exception:note('psych-snapshot-failed')
     try:
         SCENE['plan']=build_plan(char,player_text)
         if SCENE['plan']:SCENE['plan']['check']=bool(kwargs.get('check') or (args and args[0]))
@@ -378,6 +391,12 @@ def prepare(result,focus):
     requested=isinstance(result,dict) and '_dg_cg' in result
     meta=result.pop('_dg_cg',None) if isinstance(result,dict) else None
     story_meta=result.pop('_dg_story',None) if isinstance(result,dict) else None
+    try:
+        before=SCENE.get('psych_before') or {}
+        if not genuine:SCENE.pop('psych_before',None)
+        elif psychology_active() and normal_scene() and (before.get('actor')!=focus or before.get('day')!=S._ai_day_num()):
+            SCENE['psych_before']=psych_snapshot(focus)
+    except Exception:note('psych-snapshot-failed')
     value=ORIG['prepare'](result,focus)
     if active():enable_outfits()
     p=SCENE.pop('plan',{})
@@ -443,14 +462,35 @@ def story_active():
 def story_hint(char,text,economy=False):
     if not story_active() or not normal_scene() or char not in S._ai_char_info():return u''
     data=S._ai_run_data()
-    return dg_ses_story.hint(data.ai_world_state,char,S._ai_day_num(),S._AI_SHIFT_DAYS,text,economy=economy,archive=getattr(data,'ai_full_history',{}))
+    hint=dg_ses_story.hint(data.ai_world_state,char,S._ai_day_num(),S._AI_SHIFT_DAYS,text,economy=economy,archive=getattr(data,'ai_full_history',{}))
+    if psychology_active():
+        try:hint+=dg_ses_psychology.hint(data.ai_world_state,char,S._ai_day_num(),S._ai_minute())
+        except Exception:note('psych-hint-failed')
+    return hint
 
+
+def psychology_active():
+    return story_active() and option('psychology',True)
+
+def psych_snapshot(char):
+    return dg_ses_psychology.snapshot(S._ai_run_data().ai_world_state,char,S._ai_day_num(),S._ai_minute())
+
+def psychology_rows():
+    try:
+        if not psychology_active():return []
+        ws=S._ai_run_data().ai_world_state;day=S._ai_day_num();minute=S._ai_minute()
+        rows=[]
+        for cid,info in sorted(S._ai_char_info().items()):
+            row=dg_ses_psychology.project(ws,cid,day,minute)
+            if row['turns']:rows.append((info.get('name',cid),dg_ses_psychology.description(row)))
+        return rows
+    except Exception:return []
 
 def story_arm(value,focus,meta=None):
     try:
         if story_active() and normal_scene():
             lines=dg_ses_story.signal(value['messages'],focus)
-            if lines:SCENE['story_pending']=(focus,S._ai_day_num(),lines,meta)
+            if lines:SCENE['story_pending']=(focus,S._ai_day_num(),lines,meta,SCENE.pop('psych_before',None))
     except Exception:note('story-arm-failed')
 
 
@@ -462,6 +502,8 @@ def story_archive(char,player_text,messages,world_update=None):
             ws=S._ai_run_data().ai_world_state
             if dg_ses_story.record(ws,char,S._ai_day_num(),player_text,messages,world_update,S._ai_affinity(char)):
                 dg_ses_story.apply_intention(ws,char,S._ai_day_num(),messages,pending[3])
+                if psychology_active() and len(pending)>4 and pending[4]:
+                    dg_ses_psychology.advance(ws,char,S._ai_day_num(),S._ai_minute(),pending[4],messages)
     except Exception:note('story-archive-failed')
     return result
 
@@ -469,8 +511,13 @@ def story_archive(char,player_text,messages,world_update=None):
 def story_finale():
     if not story_active():return None
     data=S._ai_run_data()
-    return dg_ses_story.final_context(data.ai_world_state,S._ai_day_num(),S._AI_SHIFT_DAYS,
+    rule,evidence=dg_ses_story.final_context(data.ai_world_state,S._ai_day_num(),S._AI_SHIFT_DAYS,
                                       dict((c,v.get('name',c)) for c,v in S._ai_char_info().items()),getattr(data,'ai_full_history',{}))
+    rows=psychology_rows()[:12]
+    if rows:
+        rule+=u' Учитывай эмоциональные состояния только как фон, не как доказательство событий или романтического выбора.'
+        evidence+=u'\nЭмоциональный фон к отъезду: '+json.dumps(rows,ensure_ascii=False)
+    return rule,evidence
 
 
 class SceneOutfits(dict):
