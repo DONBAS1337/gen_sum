@@ -74,7 +74,7 @@ class CGTests(unittest.TestCase):
         raw='{"messages":[],"dg_cg":{"prompt":"A peaceful summer camp illustration"}}'
         clean,meta=cg.split_response(raw);self.assertNotIn('dg_cg',json.loads(clean));self.assertTrue(meta)
         bad='{"messages":[],"messages":[],"dg_cg":{"prompt":"A peaceful illustration"}}'
-        self.assertEqual(cg.split_response(bad),(bad,None))
+        self.assertEqual(cg.split_response(bad),(bad,False))
         cg.install(SimpleNamespace(persistent=SimpleNamespace()),sys.executable)
         self.assertEqual(cg.prompt_hint(),'')
     def test_renpy_persistent_unset_settings(self):
@@ -99,6 +99,28 @@ class CGTests(unittest.TestCase):
         self.assertEqual(cg.limit(),5)
         cg.configure('provider','openai')
         self.assertEqual(cg.base_job()['model'],cg.MODELS[0])
+
+    def test_cadence_missing_and_decline(self):
+        st=SimpleNamespace(persistent=SimpleNamespace(dg_ses_cg_provider='wayward',dg_ses_cg_frequency='often'),_ai_day_num=lambda:1)
+        st._ai_run_data=lambda:SimpleNamespace(ai_world_state={})
+        cg.install(st,sys.executable)
+        self.assertIn('обязательное поле',cg.prompt_hint())
+        val={'messages':[{'type':'event','text':'hello'}]}
+        with patch.object(cg,'accept') as submit:
+            cg.finish(True,None,val,'x','bg int_musclub',False)
+            self.assertIn('no people',submit.call_args.args[0])
+            submit.reset_mock()
+            cg.finish(True,None,val,'x','bg int_musclub',True)
+            cg.finish(True,False,val,'x','bg int_musclub',False)
+            submit.assert_not_called()
+            self.assertEqual(cg.prompt_hint(),'')
+            cg.finish(False,None,val,'x')
+            self.assertTrue(cg.prompt_hint())
+            cg.configure('frequency','very_often')
+            self.assertEqual(cg.limit(),10)
+            self.assertIn('cinematic',cg.configure('style','cinematic') and cg.option('style','neutral'))
+        _,meta=cg.split_response('{"messages":[],"dg_cg":null}')
+        self.assertIs(meta,False)
 
     def test_budget_and_stale_result(self):
         st=SimpleNamespace(persistent=SimpleNamespace(dg_ses_cg_provider='wayward',dg_ses_cg_frequency='rare'),_ai_day_num=lambda:1,_ai_minute=lambda:500,_ai_bg='bg camp',_ai_scene_turns=1)

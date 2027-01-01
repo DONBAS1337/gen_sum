@@ -438,10 +438,12 @@ def request(char,*args,**kwargs):
         try:
             player=args[1] if len(args)>1 else kwargs.get('player_input','')
             TLS.scene_hint=dg_ses_world.prompt_hint(char,player)
-            if dg_ses_world.normal_scene():TLS.cg_hint=dg_ses_cg.prompt_hint()
+        except Exception:pass
+        try:
+            if dg_ses_world.scene_enabled():TLS.cg_hint=dg_ses_cg.prompt_hint()
         except Exception:pass
         result=_request(char,*args,**kwargs)
-        if TLS.cg_meta and isinstance(result,dict) and not result.get('error'):
+        if TLS.cg_hint and isinstance(result,dict) and not result.get('error') and not result.get('_fallback_reason'):
             result['_dg_cg']=TLS.cg_meta
         return result
     finally:

@@ -364,11 +364,15 @@ def prompt_hint(char,text):
     return (u'\n[ЛОКАЛЬНЫЕ ПРАВИЛА СЦЕНЫ — не реплика игрока]\n'+u'\n'.join(notes)) if notes else u''
 
 def prepare(result,focus):
+    requested=isinstance(result,dict) and '_dg_cg' in result
     meta=result.pop('_dg_cg',None) if isinstance(result,dict) else None
     value=ORIG['prepare'](result,focus)
     if active():enable_outfits()
     p=SCENE.pop('plan',{})
-    if not isinstance(value,dict) or not isinstance(value.get('messages'),list) or value.get('error') or p.get('focus')!=focus:return value
+    if not isinstance(value,dict) or not isinstance(value.get('messages'),list) or value.get('error'):return value
+    if p.get('focus')!=focus:
+        if scene_enabled():dg_ses_cg.finish(requested,meta,value,focus)
+        return value
     msgs=value['messages']; roster=present(focus); day,minute=S._ai_day_num(),S._ai_minute(); here=p['here']; accepted=set(roster); kept=[]; rejected=set(); guest=p.get('guest'); search=p.get('search'); arrived=False
     if search and not any(m.get('type') in ('scene','end_scene') for m in msgs if isinstance(m,dict)) and not (value.get('world_update') or {}).get('end_scene'):
         # An affirmative reply from the current companion can implement the
@@ -415,7 +419,7 @@ def prepare(result,focus):
         elif cid not in accepted:
             kept.append(dict(type='event',text=u'Того, кого вы ищете, здесь сейчас не видно.'))
     value['messages']=kept
-    if meta and normal_scene():dg_ses_cg.accept(meta,value,focus)
+    if scene_enabled():dg_ses_cg.finish(requested,meta,value,focus,here,p.get('privacy',True))
     return value
 
 class SceneOutfits(dict):

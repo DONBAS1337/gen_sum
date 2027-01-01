@@ -12,9 +12,24 @@ S=None
 PYTHON=None
 ROOT=os.path.dirname(os.path.abspath(__file__))
 LOCK=threading.RLock()
-STATE=dict(epoch=0,job=None,ready=None,shown=False,status=u'',force=False)
+STATE=dict(epoch=0,job=None,ready=None,shown=False,status=u'',force=False,since=999)
 DEFAULT_URL='http://127.0.0.1:8189'
-LIMITS={'rare':1,'normal':3,'often':5}
+LIMITS={'rare':1,'normal':3,'often':5,'very_often':10}
+INTERVALS={'rare':6,'normal':3,'often':2,'very_often':1}
+STYLES={'neutral':u'Original hand-drawn anime visual novel illustration, natural colors, scenic framing.',
+        'warm':u'Original hand-drawn anime illustration, warm summer palette, soft natural light, gentle expressive linework.',
+        'cinematic':u'Original cinematic anime illustration, detailed environmental composition, expressive lighting, subtle saturated accents.'}
+# Neutral insert shots of public places, never a reconstructed game asset or character.
+INSERTS={'bg int_musclub':u'music stands, a closed instrument case and sunlight on a wooden rehearsal room floor',
+         'bg ext_musclub':u'a sunlit path outside a modest wooden music clubhouse',
+         'bg ext_square':u'a quiet summer camp gathering square with benches and trees',
+         'bg int_library':u'books on a desk in a quiet sunlit camp library',
+         'bg ext_library':u'an inviting shady path and library building',
+         'bg ext_beach':u'sunlight on a calm lake, sand and ripples',
+         'bg ext_stage_normal':u'a small outdoor stage with empty chairs and summer trees',
+         'bg int_dining_hall_people':u'a dining table with cups and plates in a bright camp dining hall',
+         'bg ext_playground':u'a grassy recreation area with trees and benches',
+         'bg ext_boathouse':u'wooden dock, calm lake and soft afternoon light'}
 MODELS=('gpt-image-2.6-flare','gpt-image-2.6-sunburst')
 
 def valid_url(value):
@@ -34,7 +49,7 @@ def option(name,default):
     # read, including values from an older or partially initialized install.
     value=getattr(S.persistent,'dg_ses_cg_'+name,None) if S is not None else None
     if name=='url':return value.strip().rstrip('/') if valid_url(value) else default
-    choices={'provider':('off','wayward','openai'),'frequency':tuple(LIMITS),'model':MODELS}.get(name)
+    choices={'provider':('off','wayward','openai'),'frequency':tuple(LIMITS),'model':MODELS,'style':tuple(STYLES)}.get(name)
     if choices is not None:
         return value if isinstance(value,type(u'')) and value in choices else default
     return default if value is None else value
@@ -47,6 +62,7 @@ def configure(name,value):
         reset(); S.persistent.dg_ses_cg_provider=value
     elif name=='frequency' and value in LIMITS:S.persistent.dg_ses_cg_frequency=value
     elif name=='model' and value in MODELS:S.persistent.dg_ses_cg_model=value
+    elif name=='style' and value in STYLES:S.persistent.dg_ses_cg_style=value
     elif name=='url':
         if not valid_url(value):return u'Укажи адрес HTTP(S) без пути, логина или пароля.'
         S.persistent.dg_ses_cg_url=value.strip().rstrip('/')
@@ -60,7 +76,7 @@ def install(store,python):
 def reset():
     with LOCK:
         STATE['epoch']+=1
-        STATE.update(ready=None,shown=False,status=u'',force=False)
+        STATE.update(ready=None,shown=False,status=u'',force=False,since=999)
         # Do not lose the in-flight job: only one worker across scene changes.
 
 def world():return S._ai_run_data().ai_world_state
@@ -77,17 +93,22 @@ def eligible():
         return provider()!='off' and not STATE['job'] and budget().get('count',0)<limit()
     except Exception:return False
 
+def due():
+    return eligible() and (STATE.get('force') or STATE.get('since',999)>=INTERVALS.get(option('frequency','normal'),3)-1)
+
+def note(code):
+    try:S._ai_log_note(u'[DG-SES CG] '+code)
+    except Exception:pass
+
 def prompt_hint():
-    if not eligible():return u''
-    freq=option('frequency','normal')
-    detail={'rare':u'только действительно ключевой момент', 'normal':u'значимое визуальное событие', 'often':u'выразительная новая визуальная ситуация'}.get(freq,u'значимое событие')
-    if STATE.get('force'):detail=u'выразительная безопасная сцена, если она действительно происходит (игрок попросил CG)'
-    return (u'\n[CG, необязательное отдельное поле] Если в ЭТОМ ходе уже происходит '+detail+
-            u', добавь на верхнем уровне JSON поле "dg_cg": {"prompt":"English concise visual description"}. '
-            u'Опиши только явно происходящую безопасную неэротическую сцену, участников, их текущую одежду, фон, освещение, композицию. '
-            u'Без наготы, сексуальных действий, интимных сцен, жестоких изображений, текста на картинке; не генерируй такие CG даже по просьбе. '
-            u'Не добавляй событий ради CG, не описывай будущие события. Не подменяй обычные messages/world_update. '
-            u'Если такого момента нет, не добавляй dg_cg. Не используй его для обычных реплик.')
+    if not due():return u''
+    return (u'\n[CG: обязательное поле запланированного кадра] В этом ответе верни на верхнем уровне JSON поле "dg_cg": '
+            u'{"prompt":"English concise visual description"}. Обычная беседа, игра, прогулка или репетиция уже достаточны; '
+            u'не жди исключительного события. Опиши только реально происходящий безопасный неэротический момент, '
+            u'естественные позы, текущую одежду, окружение, освещение и композицию. Оригинальная иллюстрация, не копия спрайта или CG. '
+            u'Если кадр неуместен из-за интимного, сексуального, жестокого или иного небезопасного содержания, верни "dg_cg": null. '
+            u'Не выдумывай событий ради изображения, не подменяй обычные messages/world_update. Не добавляй текст на картинку.')
+
 
 def pairs(items):
     d={}
@@ -102,12 +123,12 @@ def split_response(content):
     try:
         d=json.loads(content,object_pairs_hook=pairs)
         if not isinstance(d,dict) or 'dg_cg' not in d:return content,None
-        m=d.pop('dg_cg'); meta=None
+        m=d.pop('dg_cg'); meta=False
         if isinstance(m,dict) and isinstance(m.get('prompt'),type(u'')):
             p=u' '.join(m['prompt'].split())
             if 15<=len(p)<=1400:meta=p
         return json.dumps(d,ensure_ascii=False),meta
-    except Exception:return content,None
+    except Exception:return content,False
 
 def base_job():
     return dict(provider=provider(),url=option('url',DEFAULT_URL),model=option('model',MODELS[0]))
@@ -154,12 +175,13 @@ def accept(meta,value,focus):
     try:
         key=event_key(focus,value)
         # No raw player dialogue, history, account IDs or credentials sent to image server.
-        req=base_job();req.update(key=key,prompt=u'Original anime visual novel illustration, scenic framing, fully appropriate nonsexual scene. '+meta)
+        req=base_job();req.update(key=key,prompt=STYLES[option('style','neutral')]+u' Fully appropriate nonsexual scene. '+meta)
         with LOCK:
             if STATE['job']:return
             entry=budget();entry=dict(day=entry['day'],count=int(entry.get('count',0))+1)
             world()['dg_cg_budget']=entry
-            epoch=STATE['epoch'];STATE.update(job=key,status=u'Создаётся CG…',ready=None,shown=False,force=False)
+            epoch=STATE['epoch'];STATE.update(job=key,status=u'Создаётся CG…',ready=None,shown=False,force=False,since=0)
+        note('queued')
         def work():
             try:r=invoke(req,185)
             except Exception:r=dict(ok=False,error='worker')
@@ -172,6 +194,32 @@ def accept(meta,value,focus):
         th=threading.Thread(target=work);th.daemon=True;th.start()
     except Exception:
         with LOCK:STATE.update(job=None,status=u'CG не создан')
+
+def finish(requested,meta,value,focus,location=None,private=True):
+    if provider()=='off' or not isinstance(value,dict) or value.get('error') or value.get('_fallback_reason'):return
+    if not isinstance(value.get('messages'),list) or not value['messages']:return
+    if not requested:
+        STATE['since']=min(999,STATE.get('since',999)+1)
+        return
+    if not eligible():return
+    if meta is False:
+        STATE.update(force=False,status=u'CG пропущен: модель не выбрала безопасный кадр.',since=0)
+        note('declined');return
+    if not meta:
+        STATE['status']=u'Модель не вернула описание CG.'
+        note('missing-field')
+        # Only a neutral object/landscape insert, no characters or private
+        # scene details, when an eligible public location is known.
+        if private or location not in INSERTS:return
+        meta=u'Atmospheric still-life insert, no people, no faces: '+INSERTS[location]+u'. No text.'
+        note('neutral-insert')
+    accept(meta,value,focus)
+
+def summary():
+    try:
+        if provider()=='off':return u''
+        return u'CG: %d/%d · %s'%(budget().get('count',0),limit(),STATE.get('status') or u'ожидание подходящего хода')
+    except Exception:return u''
 
 def image():
     r=STATE.get('ready')
@@ -199,5 +247,8 @@ def request_next():
         STATE['force']=True
         STATE['status']=u'CG запрошен для следующего подходящего хода.'
         try:S.renpy.notify(STATE['status'])
+        except Exception:pass
+    else:
+        try:S.renpy.notify(u'CG недоступен: генератор занят или достигнут лимит.')
         except Exception:pass
     return None
