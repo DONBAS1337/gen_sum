@@ -257,6 +257,19 @@ def completion(*args,**kwargs):
     previous=getattr(TLS,'channel',None)
     TLS.channel=kwargs.get('channel',args[8] if len(args)>8 else 'completion')
     try:
+        genre=kwargs.get('prose_genre',args[7] if len(args)>7 else None)
+        if genre=='finale':
+            try:
+                hint=dg_ses_world.story_finale()
+                if hint:
+                    rule,evidence=hint
+                    if args:args=(args[0]+rule,)+args[1:]
+                    else:kwargs['system']+=rule
+                    if len(args)>1:args=(args[0],args[1]+u'\nАрхив смены: '+evidence)+args[2:]
+                    else:kwargs['user_text']+=u'\nАрхив смены: '+evidence
+                    if len(args)<=4 and 'max_tokens' not in kwargs:
+                        kwargs['max_tokens']=2400
+            except Exception:pass
         return _completion(*args,**kwargs)
     finally:
         TLS.channel=previous
@@ -438,6 +451,9 @@ def request(char,*args,**kwargs):
         try:
             player=args[1] if len(args)>1 else kwargs.get('player_input','')
             TLS.scene_hint=dg_ses_world.prompt_hint(char,player)
+        except Exception:pass
+        try:
+            TLS.scene_hint=(TLS.scene_hint or u'')+dg_ses_world.story_hint(char,player,state['economy'])
         except Exception:pass
         try:
             if dg_ses_world.scene_enabled():TLS.cg_hint=dg_ses_cg.prompt_hint()

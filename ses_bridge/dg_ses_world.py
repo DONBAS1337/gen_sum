@@ -11,6 +11,7 @@ import subprocess
 import sys
 if __name__!='__main__':
     import dg_ses_cg
+    import dg_ses_story
 
 DAYS=(7,14,21,30,60)
 AGENDA=((420,u'Подъём'),(450,u'Зарядка'),(480,u'Линейка'),(540,u'Завтрак'),(600,u'Занятия'),
@@ -23,15 +24,16 @@ SAVE_PYTHON=None
 LAST_SAVE_ERROR=u""
 
 def option(key,default):
-    return getattr(S.persistent,'dg_ses_'+key,default)
+    value=getattr(S.persistent,'dg_ses_'+key,default)
+    return default if value is None else value
 
 def configure(key,value):
     if key=='days' and value in DAYS:
         S.persistent.dg_ses_days=value
         S._AI_SHIFT_DAYS=value
         return u'Длина смены для всех сохранений: %d дней.' % value
-    if key in ('agenda','initiative'):
-        val=not option(key,False)
+    if key in ('agenda','initiative','story'):
+        val=not option(key,key=='story')
         setattr(S.persistent,'dg_ses_'+key,val)
         return u'Включено.' if val else u'Выключено.'
     return u'Нет изменений.'
@@ -214,7 +216,11 @@ def available(cid,day,minute,need=10):
 
 def weight(cid):
     social=float(getattr(S,'_AI_PREFS',{}).get(cid,{}).get('sociality',.5))
-    return max(.05,social)*(1.8 if not known_history(cid) else 1.)
+    base_weight=max(.05,social)*(1.8 if not known_history(cid) else 1.)
+    try:
+        if story_active() and dg_ses_story.open_threads(S._ai_run_data().ai_world_state,cid):base_weight*=1.35
+    except Exception:pass
+    return base_weight
 
 def weighted(candidates):
     rows=sorted(candidates); total=sum(weight(c) for c in rows); value=random.random()*total
@@ -339,6 +345,7 @@ def build_plan(focus,player):
     return plan
 
 def gen_start(char,hist,player_text,hero_name,tod,*args,**kwargs):
+    SCENE.pop('story_pending',None)
     SCENE['plan']={}
     try:
         SCENE['plan']=build_plan(char,player_text)
@@ -364,6 +371,8 @@ def prompt_hint(char,text):
     return (u'\n[ЛОКАЛЬНЫЕ ПРАВИЛА СЦЕНЫ — не реплика игрока]\n'+u'\n'.join(notes)) if notes else u''
 
 def prepare(result,focus):
+    SCENE.pop('story_pending',None)
+    genuine=isinstance(result,dict) and not result.get('error') and not result.get('_fallback_reason')
     requested=isinstance(result,dict) and '_dg_cg' in result
     meta=result.pop('_dg_cg',None) if isinstance(result,dict) else None
     value=ORIG['prepare'](result,focus)
@@ -371,6 +380,7 @@ def prepare(result,focus):
     p=SCENE.pop('plan',{})
     if not isinstance(value,dict) or not isinstance(value.get('messages'),list) or value.get('error'):return value
     if p.get('focus')!=focus:
+        if genuine:story_arm(value,focus)
         if scene_enabled():dg_ses_cg.finish(requested,meta,value,focus)
         return value
     msgs=value['messages']; roster=present(focus); day,minute=S._ai_day_num(),S._ai_minute(); here=p['here']; accepted=set(roster); kept=[]; rejected=set(); guest=p.get('guest'); search=p.get('search'); arrived=False
@@ -419,8 +429,44 @@ def prepare(result,focus):
         elif cid not in accepted:
             kept.append(dict(type='event',text=u'Того, кого вы ищете, здесь сейчас не видно.'))
     value['messages']=kept
+    if genuine:story_arm(value,focus)
     if scene_enabled():dg_ses_cg.finish(requested,meta,value,focus,here,p.get('privacy',True))
     return value
+
+def story_active():
+    return active() and option('story',True)
+
+
+def story_hint(char,text,economy=False):
+    if not story_active() or not normal_scene() or char not in S._ai_char_info():return u''
+    data=S._ai_run_data()
+    return dg_ses_story.hint(data.ai_world_state,char,S._ai_day_num(),S._AI_SHIFT_DAYS,text,economy=economy,archive=getattr(data,'ai_full_history',{}))
+
+
+def story_arm(value,focus):
+    try:
+        if story_active() and normal_scene():
+            lines=dg_ses_story.signal(value['messages'],focus)
+            if lines:SCENE['story_pending']=(focus,S._ai_day_num(),lines)
+    except Exception:note('story-arm-failed')
+
+
+def story_archive(char,player_text,messages,world_update=None):
+    result=ORIG['archive'](char,player_text,messages,world_update)
+    pending=SCENE.pop('story_pending',None)
+    try:
+        if pending and story_active() and pending[:2]==(char,S._ai_day_num()) and set(pending[2]) & set(dg_ses_story.signal(messages,char)):
+            dg_ses_story.record(S._ai_run_data().ai_world_state,char,S._ai_day_num(),player_text,messages,world_update,S._ai_affinity(char))
+    except Exception:note('story-archive-failed')
+    return result
+
+
+def story_finale():
+    if not story_active():return None
+    data=S._ai_run_data()
+    return dg_ses_story.final_context(data.ai_world_state,S._ai_day_num(),S._AI_SHIFT_DAYS,
+                                      dict((c,v.get('name',c)) for c,v in S._ai_char_info().items()),getattr(data,'ai_full_history',{}))
+
 
 class SceneOutfits(dict):
     def setdefault(self,cid,outfit=None):
@@ -657,7 +703,7 @@ def install(store,python=None):
            'write':('_ai_write_json_save',write_save),
            'scene_begin':('_ai_scene_begin',scene_begin),'scene_end':('_ai_scene_end',scene_end),
            'scene_cost':('_ai_scene_cost',scene_cost),'gen':('_ai_gen_start',gen_start),
-           'prepare':('_ai_prepare_dialogue_response',prepare),'day_line':('_ai_day_line',day_line),
+           'prepare':('_ai_prepare_dialogue_response',prepare),'archive':('_ai_archive_add',story_archive),'day_line':('_ai_day_line',day_line),
            'npc_act':('_ai_npc_act',npc_act),'gathering_call':('_ai_gathering_call',gathering_call),
            'travel':('_ai_weave_travel',travel),'hold':('_ai_sched_scene_hold',scene_hold)}
     for key,(attr,func) in hooks.items():
