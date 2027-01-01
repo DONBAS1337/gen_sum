@@ -9,6 +9,7 @@ import sys
 import threading
 import dg_ses_world
 import dg_ses_cg
+import dg_ses_story
 
 ROOT=os.path.dirname(os.path.abspath(__file__))
 LOCK=threading.RLock()
@@ -443,6 +444,10 @@ def request(char,*args,**kwargs):
     previous_hint=getattr(TLS,'scene_hint',None)
     previous_cg_hint=getattr(TLS,'cg_hint',None)
     previous_cg=getattr(TLS,'cg_meta',None)
+    previous_story=getattr(TLS,'story_request',False)
+    previous_story_meta=getattr(TLS,'story_meta',None)
+    TLS.story_request=False
+    TLS.story_meta=None
     TLS.cg_meta=None
     TLS.cg_hint=None
     TLS.actor=char
@@ -453,7 +458,10 @@ def request(char,*args,**kwargs):
             TLS.scene_hint=dg_ses_world.prompt_hint(char,player)
         except Exception:pass
         try:
-            TLS.scene_hint=(TLS.scene_hint or u'')+dg_ses_world.story_hint(char,player,state['economy'])
+            story_hint=dg_ses_world.story_hint(char,player,state['economy'])
+            if story_hint:
+                TLS.scene_hint=(TLS.scene_hint or u'')+story_hint+dg_ses_story.metadata_instruction()
+                TLS.story_request=True
         except Exception:pass
         try:
             if dg_ses_world.scene_enabled():TLS.cg_hint=dg_ses_cg.prompt_hint()
@@ -461,12 +469,16 @@ def request(char,*args,**kwargs):
         result=_request(char,*args,**kwargs)
         if TLS.cg_hint and isinstance(result,dict) and not result.get('error') and not result.get('_fallback_reason'):
             result['_dg_cg']=TLS.cg_meta
+        if TLS.story_request and TLS.story_meta and isinstance(result,dict) and not result.get('error') and not result.get('_fallback_reason'):
+            result['_dg_story']=TLS.story_meta
         return result
     finally:
         TLS.actor=previous
         TLS.scene_hint=previous_hint
         TLS.cg_meta=previous_cg
         TLS.cg_hint=previous_cg_hint
+        TLS.story_request=previous_story
+        TLS.story_meta=previous_story_meta
 
 def portal(body,timeout=75,candidate=''):
     # Candidate is deliberately never read, saved, tested or forwarded.
@@ -484,6 +496,8 @@ def portal(body,timeout=75,candidate=''):
             actor=None
         hint=getattr(TLS,'scene_hint',None)
         cg_hint=getattr(TLS,'cg_hint',None) if actor and not probe else None
+        story_requested=bool(actor and not probe and getattr(TLS,'story_request',False))
+        if story_requested:TLS.story_meta=None
         if cg_hint:
             TLS.cg_meta=None
             hint=(hint or u'')+cg_hint
@@ -498,6 +512,7 @@ def portal(body,timeout=75,candidate=''):
             return json.dumps({'error':{'code':'upstream_unavailable','message':state['last']}}),None
         content=response['content']
         if cg_hint:content,TLS.cg_meta=dg_ses_cg.split_response(content)
+        if story_requested:content,TLS.story_meta=dg_ses_story.split_response(content)
         if not content:
             raise ValueError()
         output={'model':response.get('model',''),'choices':[{'index':0,'finish_reason':'stop',

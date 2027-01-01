@@ -73,11 +73,13 @@ class StoryTests(unittest.TestCase):
                            _ai_log_note=Mock(),_ai_scene_outfits={})
         with patch.dict(world.SCENE,{},clear=True),patch.dict(world.ORIG,{},clear=True),patch.object(world,'S',st),patch.object(world.dg_ses_cg,'finish'):
             world.install(st)
-            result={'messages':speech(),'world_update':{}}
+            result={'messages':speech(),'world_update':{},'_dg_story':{'op':'set','goal':'встретиться завтра','evidence':'Увидимся завтра'}}
             st._ai_prepare_dialogue_response(result,'a')
+            self.assertNotIn('_dg_story',result)
             self.assertEqual(data.ai_world_state,{})
             self.assertEqual(st._ai_archive_add('a','привет',result['messages'],{}),'stock')
             self.assertEqual(len(story.records(data.ai_world_state,'a')),1)
+            self.assertEqual(story.intention(data.ai_world_state,'a')['goal'],'встретиться завтра')
             st._ai_archive_add('a','дубликат',result['messages'],{})
             self.assertEqual(len(story.records(data.ai_world_state,'a')),1)
             st._ai_prepare_dialogue_response({'messages':speech(text='запасной ответ'),'_fallback_reason':'timeout'},'a')
@@ -89,6 +91,41 @@ class StoryTests(unittest.TestCase):
             world.configure('story',None)
             self.assertEqual(world.story_hint('a','x'),'')
             self.assertIsNone(world.story_finale())
+
+    def test_intention_annotation_matches_accepted_speech(self):
+        ws={}; msgs=speech(text='Я хочу завтра сходить в библиотеку.')
+        raw=json.dumps({'messages':msgs,'dg_story':{'op':'set','goal':'сходить в библиотеку','evidence':'завтра сходить в библиотеку'}})
+        clean,meta=story.split_response(raw)
+        self.assertNotIn('dg_story',json.loads(clean))
+        self.assertFalse(story.apply_intention(ws,'b',2,msgs,meta))
+        self.assertTrue(story.apply_intention(ws,'a',2,msgs,meta))
+        self.assertIn('сходить в библиотеку',story.hint(ws,'a',3,21,'x'))
+        self.assertNotIn('сходить в библиотеку',story.hint(ws,'b',3,21,'x'))
+        story.record(ws,'a',3,'привет',speech(),{})
+        self.assertIsNotNone(story.intention(ws,'a'))
+        self.assertFalse(story.apply_intention(ws,'a',3,speech(),{'op':'clear','evidence':'не пойду в библиотеку'}))
+        self.assertTrue(story.apply_intention(ws,'a',3,speech(text='Я передумал, не пойду в библиотеку.'),{'op':'clear','evidence':'не пойду в библиотеку'}))
+        self.assertIsNone(story.intention(ws,'a'))
+        bad='{"messages":[],"dg_story":null,"dg_story":null}'
+        self.assertEqual(story.split_response(bad),(bad,None))
+
+    def test_intention_roundtrip_no_extra_request(self):
+        msgs=speech(text='Я хочу завтра сходить в библиотеку.')
+        body=json.dumps({'messages':[{'role':'system','content':'system'},{'role':'user','content':'игрок'}]})
+        generated=json.dumps({'messages':msgs,'dg_story':{'op':'set','goal':'сходить в библиотеку','evidence':'завтра сходить в библиотеку'}})
+        def request(*args,**kwargs):
+            raw,err=link.portal(body)
+            self.assertIsNone(err)
+            payload=json.loads(json.loads(raw)['choices'][0]['message']['content'])
+            self.assertNotIn('dg_story',payload)
+            return payload
+        st=SimpleNamespace(_ai_day_num=lambda:3)
+        with patch.object(link,'_store',st),patch.object(link,'_request',request),patch.object(link,'run',return_value={'ok':True,'content':generated}) as run,patch.object(link,'actor_source',return_value='off'),patch.dict(link.state,{'auth':True,'paused':False,'preferred':'','economy':False}),patch.object(world,'prompt_hint',return_value=''),patch.object(world,'story_hint',return_value='STORY'),patch.object(world,'scene_enabled',return_value=False):
+            result=link.request('a',[],'игрок')
+            self.assertEqual(result['_dg_story']['op'],'set')
+            run.assert_called_once()
+            self.assertIn('dg_story',run.call_args.args[0]['payload']['messages'][0]['content'])
+            self.assertIsNone(getattr(link.TLS,'story_meta',None))
 
     def test_finale_single_request_and_ordinary_unchanged(self):
         with patch.object(link,'_completion',Mock(return_value='ok')) as original,patch.object(world,'story_finale',return_value=('rules','evidence')):

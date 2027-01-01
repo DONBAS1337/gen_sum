@@ -218,7 +218,9 @@ def weight(cid):
     social=float(getattr(S,'_AI_PREFS',{}).get(cid,{}).get('sociality',.5))
     base_weight=max(.05,social)*(1.8 if not known_history(cid) else 1.)
     try:
-        if story_active() and dg_ses_story.open_threads(S._ai_run_data().ai_world_state,cid):base_weight*=1.35
+        if story_active():
+            ws=S._ai_run_data().ai_world_state
+            if dg_ses_story.open_threads(ws,cid) or dg_ses_story.intention(ws,cid):base_weight*=1.35
     except Exception:pass
     return base_weight
 
@@ -375,12 +377,13 @@ def prepare(result,focus):
     genuine=isinstance(result,dict) and not result.get('error') and not result.get('_fallback_reason')
     requested=isinstance(result,dict) and '_dg_cg' in result
     meta=result.pop('_dg_cg',None) if isinstance(result,dict) else None
+    story_meta=result.pop('_dg_story',None) if isinstance(result,dict) else None
     value=ORIG['prepare'](result,focus)
     if active():enable_outfits()
     p=SCENE.pop('plan',{})
     if not isinstance(value,dict) or not isinstance(value.get('messages'),list) or value.get('error'):return value
     if p.get('focus')!=focus:
-        if genuine:story_arm(value,focus)
+        if genuine:story_arm(value,focus,story_meta)
         if scene_enabled():dg_ses_cg.finish(requested,meta,value,focus)
         return value
     msgs=value['messages']; roster=present(focus); day,minute=S._ai_day_num(),S._ai_minute(); here=p['here']; accepted=set(roster); kept=[]; rejected=set(); guest=p.get('guest'); search=p.get('search'); arrived=False
@@ -429,7 +432,7 @@ def prepare(result,focus):
         elif cid not in accepted:
             kept.append(dict(type='event',text=u'Того, кого вы ищете, здесь сейчас не видно.'))
     value['messages']=kept
-    if genuine:story_arm(value,focus)
+    if genuine:story_arm(value,focus,story_meta)
     if scene_enabled():dg_ses_cg.finish(requested,meta,value,focus,here,p.get('privacy',True))
     return value
 
@@ -443,11 +446,11 @@ def story_hint(char,text,economy=False):
     return dg_ses_story.hint(data.ai_world_state,char,S._ai_day_num(),S._AI_SHIFT_DAYS,text,economy=economy,archive=getattr(data,'ai_full_history',{}))
 
 
-def story_arm(value,focus):
+def story_arm(value,focus,meta=None):
     try:
         if story_active() and normal_scene():
             lines=dg_ses_story.signal(value['messages'],focus)
-            if lines:SCENE['story_pending']=(focus,S._ai_day_num(),lines)
+            if lines:SCENE['story_pending']=(focus,S._ai_day_num(),lines,meta)
     except Exception:note('story-arm-failed')
 
 
@@ -456,7 +459,9 @@ def story_archive(char,player_text,messages,world_update=None):
     pending=SCENE.pop('story_pending',None)
     try:
         if pending and story_active() and pending[:2]==(char,S._ai_day_num()) and set(pending[2]) & set(dg_ses_story.signal(messages,char)):
-            dg_ses_story.record(S._ai_run_data().ai_world_state,char,S._ai_day_num(),player_text,messages,world_update,S._ai_affinity(char))
+            ws=S._ai_run_data().ai_world_state
+            if dg_ses_story.record(ws,char,S._ai_day_num(),player_text,messages,world_update,S._ai_affinity(char)):
+                dg_ses_story.apply_intention(ws,char,S._ai_day_num(),messages,pending[3])
     except Exception:note('story-archive-failed')
     return result
 
