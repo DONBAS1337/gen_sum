@@ -1,0 +1,94 @@
+import json
+import os
+import struct
+import sys
+import tempfile
+import threading
+import unittest
+import zlib
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+
+sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'ses_bridge'))
+import cg_worker as w
+import dg_ses_cg as cg
+
+def png(w=64,h=64):
+    def chunk(t,x):return struct.pack('>I',len(x))+t+x+struct.pack('>I',zlib.crc32(t+x)&0xffffffff)
+    return b'\x89PNG\r\n\x1a\n'+chunk(b'IHDR',struct.pack('>IIBBBBB',w,h,8,2,0,0,0))+chunk(b'IDAT',zlib.compress((b'\0'+b'\0'*3*w)*h))+chunk(b'IEND',b'')
+
+class CGTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp=tempfile.TemporaryDirectory();self.addCleanup(self.tmp.cleanup)
+        self.calls=[];self.busy=False;self.cap=True; self.invalid=False
+        owner=self
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self,*a):pass
+            def send(self,data,code=200):
+                if isinstance(data,dict):data=json.dumps(data).encode()
+                self.send_response(code);self.send_header('Content-Length',str(len(data)));self.end_headers();self.wfile.write(data)
+            def do_GET(self):
+                owner.calls.append(('GET',self.path))
+                if self.path=='/api/image/health':self.send(dict(server='wayward-imagegen',status='ok',comfyui='connected',jobs={'active':int(owner.busy)},capabilities=['ses-cg-landscape'] if owner.cap else []))
+                elif self.path=='/api/image/status/job-1':self.send(dict(status='completed',imageUrl='/images/scene.png'))
+                elif self.path=='/images/scene.png':self.send(b'invalid' if owner.invalid else png(128,64))
+                else:self.send({},404)
+            def do_POST(self):
+                data=json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+                owner.calls.append(('POST',self.path,data))
+                self.send(dict(status='queued',promptId='job-1'))
+        self.server=ThreadingHTTPServer(('127.0.0.1',0),Handler)
+        self.thread=threading.Thread(target=self.server.serve_forever,daemon=True);self.thread.start()
+        self.addCleanup(self.server.server_close);self.addCleanup(self.server.shutdown)
+        self.job=dict(provider='wayward',url='http://127.0.0.1:%s'%self.server.server_port,key='a'*64,prompt='A peaceful summer scene.')
+    def test_actual_http_and_cache(self):
+        with patch.object(w.time,'sleep'):
+            r=w.execute(self.job,self.tmp.name)
+        self.assertTrue(r['ok']);self.assertEqual((r['width'],r['height']),(128,64))
+        post=[x for x in self.calls if x[0]=='POST'][0][2]
+        self.assertEqual(post['width'],1344);self.assertEqual(post['imageType'],'ses-cg');self.assertNotIn('bypassCache',post)
+        self.assertEqual(post['promptHash'],'a'*64)
+        n=len(self.calls);self.assertTrue(w.execute(self.job,self.tmp.name)['cached']);self.assertEqual(len(self.calls),n)
+    def test_busy_or_invalid_response(self):
+        self.busy=True
+        with self.assertRaisesRegex(w.Failure,'busy'):w.execute(self.job,self.tmp.name)
+        self.assertFalse(any(x[0]=='POST' for x in self.calls))
+        self.busy=False;self.invalid=True
+        with patch.object(w.time,'sleep'),self.assertRaisesRegex(w.Failure,'image-format'):w.execute(self.job,self.tmp.name)
+        self.assertFalse(list(Path(self.tmp.name).glob('*.png')))
+    def test_unpatched_server_square(self):
+        self.cap=False
+        with patch.object(w.time,'sleep'):w.execute(self.job,self.tmp.name)
+        post=[x for x in self.calls if x[0]=='POST'][0][2]
+        self.assertEqual((post['width'],post['height']),(1024,1024))
+    def test_openai_key_not_sent_to_wayward(self):
+        with patch.dict(os.environ,{'OPENAI_API_KEY':'secret'}),patch.object(w,'obj',return_value={'data':[{'b64_json':__import__('base64').b64encode(png()).decode()}]}) as request:
+            r=w.execute(dict(self.job,provider='openai'),self.tmp.name)
+        self.assertTrue(r['ok']);args,kw=request.call_args
+        self.assertEqual(args[0],'https://api.openai.com/v1/images/generations');self.assertEqual(args[1]['size'],'1536x864');self.assertEqual(kw['headers']['Authorization'],'Bearer secret')
+    def test_split_and_off(self):
+        plain='{"messages":[],"world_update":{}}'
+        self.assertEqual(cg.split_response(plain),(plain,None))
+        raw='{"messages":[],"dg_cg":{"prompt":"A peaceful summer camp illustration"}}'
+        clean,meta=cg.split_response(raw);self.assertNotIn('dg_cg',json.loads(clean));self.assertTrue(meta)
+        bad='{"messages":[],"messages":[],"dg_cg":{"prompt":"A peaceful illustration"}}'
+        self.assertEqual(cg.split_response(bad),(bad,None))
+        cg.install(SimpleNamespace(persistent=SimpleNamespace()),sys.executable)
+        self.assertEqual(cg.prompt_hint(),'')
+    def test_budget_and_stale_result(self):
+        st=SimpleNamespace(persistent=SimpleNamespace(dg_ses_cg_provider='wayward',dg_ses_cg_frequency='rare'),_ai_day_num=lambda:1,_ai_minute=lambda:500,_ai_bg='bg camp',_ai_scene_turns=1)
+        ws={'world_seed':123};st._ai_run_data=lambda:SimpleNamespace(ai_world_state=ws,ai_full_history={})
+        cg.install(st,sys.executable)
+        gate=threading.Event()
+        def invoke(*args):gate.wait(2);return dict(ok=True,path='unused',width=100,height=100)
+        with patch.object(cg,'invoke',side_effect=invoke):
+            cg.accept('A peaceful summer camp illustration',{'messages':[{'type':'event','text':'hello'}]},'x')
+            self.assertEqual(ws['dg_cg_budget']['count'],1);self.assertFalse(cg.eligible());cg.reset();gate.set()
+            for _ in range(100):
+                if not cg.STATE['job']:break
+                threading.Event().wait(.01)
+            self.assertIsNone(cg.STATE['ready']);self.assertIsNone(cg.STATE['job'])
+
+if __name__=='__main__':unittest.main()

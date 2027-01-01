@@ -9,6 +9,8 @@ import random
 import re
 import subprocess
 import sys
+if __name__!='__main__':
+    import dg_ses_cg
 
 DAYS=(7,14,21,30,60)
 AGENDA=((420,u'Подъём'),(450,u'Зарядка'),(480,u'Линейка'),(540,u'Завтрак'),(600,u'Занятия'),
@@ -227,6 +229,7 @@ def nearby(cid,loc,day,minute,radius=5):
     return p.get('state','idle')=='idle' and p.get('loc') and S._ai_travel_min(p['loc'],loc)<=radius
 
 def scene_begin(*args,**kwargs):
+    dg_ses_cg.reset()
     SCENE.clear()
     result=ORIG['scene_begin'](*args,**kwargs)
     SCENE.update(day=S._ai_day_num(),last=-999,checks=-1,count=0,private=False,segment_start=S._ai_minute())
@@ -261,7 +264,9 @@ def scene_end(*args,**kwargs):
         if isinstance(result,dict) and crossed:
             result['crossed']=sorted(set(crossed+result.get('crossed',[])))
         return result
-    finally:SCENE.clear()
+    finally:
+        dg_ses_cg.reset()
+        SCENE.clear()
 
 def travel(before,after):
     a,b=base(before),base(after)
@@ -359,6 +364,7 @@ def prompt_hint(char,text):
     return (u'\n[ЛОКАЛЬНЫЕ ПРАВИЛА СЦЕНЫ — не реплика игрока]\n'+u'\n'.join(notes)) if notes else u''
 
 def prepare(result,focus):
+    meta=result.pop('_dg_cg',None) if isinstance(result,dict) else None
     value=ORIG['prepare'](result,focus)
     if active():enable_outfits()
     p=SCENE.pop('plan',{})
@@ -409,6 +415,7 @@ def prepare(result,focus):
         elif cid not in accepted:
             kept.append(dict(type='event',text=u'Того, кого вы ищете, здесь сейчас не видно.'))
     value['messages']=kept
+    if meta and normal_scene():dg_ses_cg.accept(meta,value,focus)
     return value
 
 class SceneOutfits(dict):

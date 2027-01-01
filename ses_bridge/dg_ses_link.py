@@ -8,6 +8,7 @@ import subprocess
 import sys
 import threading
 import dg_ses_world
+import dg_ses_cg
 
 ROOT=os.path.dirname(os.path.abspath(__file__))
 LOCK=threading.RLock()
@@ -427,17 +428,27 @@ def ready():
 def request(char,*args,**kwargs):
     previous=getattr(TLS,'actor',None)
     previous_hint=getattr(TLS,'scene_hint',None)
+    previous_cg_hint=getattr(TLS,'cg_hint',None)
+    previous_cg=getattr(TLS,'cg_meta',None)
+    TLS.cg_meta=None
+    TLS.cg_hint=None
     TLS.actor=char
     TLS.scene_hint=None
     try:
         try:
             player=args[1] if len(args)>1 else kwargs.get('player_input','')
             TLS.scene_hint=dg_ses_world.prompt_hint(char,player)
+            if dg_ses_world.normal_scene():TLS.cg_hint=dg_ses_cg.prompt_hint()
         except Exception:pass
-        return _request(char,*args,**kwargs)
+        result=_request(char,*args,**kwargs)
+        if TLS.cg_meta and isinstance(result,dict) and not result.get('error'):
+            result['_dg_cg']=TLS.cg_meta
+        return result
     finally:
         TLS.actor=previous
         TLS.scene_hint=previous_hint
+        TLS.cg_meta=previous_cg
+        TLS.cg_hint=previous_cg_hint
 
 def portal(body,timeout=75,candidate=''):
     # Candidate is deliberately never read, saved, tested or forwarded.
@@ -454,6 +465,10 @@ def portal(body,timeout=75,candidate=''):
         if getattr(TLS,'channel',None) is not None:
             actor=None
         hint=getattr(TLS,'scene_hint',None)
+        cg_hint=getattr(TLS,'cg_hint',None) if actor and not probe else None
+        if cg_hint:
+            TLS.cg_meta=None
+            hint=(hint or u'')+cg_hint
         if actor and hint:
             # Keep the player's exact words unchanged. The local rule is system context.
             msgs=payload.get('messages',[])
@@ -464,6 +479,7 @@ def portal(body,timeout=75,candidate=''):
         if not response.get('ok'):
             return json.dumps({'error':{'code':'upstream_unavailable','message':state['last']}}),None
         content=response['content']
+        if cg_hint:content,TLS.cg_meta=dg_ses_cg.split_response(content)
         if not content:
             raise ValueError()
         output={'model':response.get('model',''),'choices':[{'index':0,'finish_reason':'stop',
@@ -544,6 +560,7 @@ def install(store,config):
         attr='dg_ses_'+key
         if getattr(store.persistent,attr,None) is None:setattr(store.persistent,attr,True)
     dg_ses_world.install(store,_python)
+    dg_ses_cg.install(store,_python)
     source=getattr(store.persistent,'dg_ses_voice',None)
     state['source']=source if source in SOURCE_NAMES else 'off'
     config.label_overrides['ai_key_settings']='dgsc_account'
