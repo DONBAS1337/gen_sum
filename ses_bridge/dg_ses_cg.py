@@ -12,7 +12,8 @@ S=None
 PYTHON=None
 ROOT=os.path.dirname(os.path.abspath(__file__))
 LOCK=threading.RLock()
-STATE=dict(epoch=0,job=None,ready=None,shown=False,status=u'',force=False,since=999)
+STATE=dict(epoch=0,job=None,ready=None,picture=None,shown=False,status=u'',force=False,since=999)
+MAX_IMAGE=24*1024*1024
 DEFAULT_URL='http://127.0.0.1:8189'
 LIMITS={'rare':1,'normal':3,'often':5,'very_often':10}
 INTERVALS={'rare':6,'normal':3,'often':2,'very_often':1}
@@ -76,7 +77,7 @@ def install(store,python):
 def reset():
     with LOCK:
         STATE['epoch']+=1
-        STATE.update(ready=None,shown=False,status=u'',force=False,since=999)
+        STATE.update(ready=None,picture=None,shown=False,status=u'',force=False,since=999)
         # Do not lose the in-flight job: only one worker across scene changes.
 
 def world():return S._ai_run_data().ai_world_state
@@ -180,7 +181,7 @@ def accept(meta,value,focus):
             if STATE['job']:return
             entry=budget();entry=dict(day=entry['day'],count=int(entry.get('count',0))+1)
             world()['dg_cg_budget']=entry
-            epoch=STATE['epoch'];STATE.update(job=key,status=u'Создаётся CG…',ready=None,shown=False,force=False,since=0)
+            epoch=STATE['epoch'];STATE.update(job=key,status=u'Создаётся CG…',ready=None,picture=None,shown=False,force=False,since=0)
         note('queued')
         def work():
             try:r=invoke(req,185)
@@ -189,7 +190,7 @@ def accept(meta,value,focus):
                 STATE['job']=None
                 if epoch!=STATE['epoch']:return
                 if r.get('ok'):
-                    STATE.update(ready=r,shown=False,status=u'CG готов')
+                    STATE.update(ready=r,picture=None,shown=False,status=u'CG готов')
                 else:STATE['status']=u'CG не создан · '+u'%s'%r.get('error','worker')
         th=threading.Thread(target=work);th.daemon=True;th.start()
     except Exception:
@@ -222,14 +223,42 @@ def summary():
     except Exception:return u''
 
 def image():
-    r=STATE.get('ready')
-    if provider()=='off' or STATE['shown'] or not r:return None
-    try:
-        path=r['path'];w,h=int(r['width']),int(r['height'])
-        if not os.path.isfile(path) or not (64<=w<=4096 and 64<=h<=4096):return None
-        scale=min(1920.0/w,1080.0/h)
-        return S.im.Scale(path,int(w*scale),int(h*scale))
-    except Exception:return None
+    # im.Image interprets a string as a Ren'Py resource name: native Windows
+    # separators and files outside the game's search paths are not portable.
+    # Open the cache with Python, then pass only bytes + a synthetic format
+    # hint to im.Data. Preflight decoding before a displayable reaches a screen:
+    # Ren'Py ordinarily postpones loading until render, outside this try block.
+    with LOCK:
+        r=STATE.get('ready')
+        if provider()=='off' or STATE['shown'] or not r:return None
+        if STATE.get('picture') is not None:return STATE['picture']
+        try:
+            path=r['path'];w,h=int(r['width']),int(r['height'])
+            if not isinstance(path,type(u'')) or not (64<=w<=4096 and 64<=h<=4096):raise ValueError('image metadata')
+            ext=os.path.splitext(path)[1].lower()
+            if ext not in ('.png','.webp'):raise ValueError('image format')
+            with open(path,'rb') as f:raw=f.read(MAX_IMAGE+1)
+            if not raw or len(raw)>MAX_IMAGE:raise ValueError('image size')
+            # The worker already checks headers; the actual Ren'Py decoder
+            # must still accept the file. No model URL or disk path goes here.
+            filename=u'dg-cg-'+hashlib.sha256(raw).hexdigest()+ext
+            data=S.im.Data(raw,filename)
+            scale=min(1920.0/w,1080.0/h)
+            picture=S.im.Scale(data,int(w*scale),int(h*scale))
+            # Ren'Py 7.4 has the same cache.get(render=True) path used by
+            # Scale.render. Defer neither decoding nor scaling to the screen.
+            cache=getattr(S.im,'cache',None)
+            if cache is not None and callable(getattr(cache,'get',None)):
+                cache.get(picture,render=True)
+            else:
+                picture.load()
+            STATE['picture']=picture
+            return picture
+        except Exception:
+            STATE.update(ready=None,picture=None,shown=False,status=u'CG не отображена · файл недоступен или формат не поддерживается')
+            note('display-failed')
+            return None
+
 
 def dismiss():
     STATE['shown']=True

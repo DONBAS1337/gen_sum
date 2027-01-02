@@ -9,7 +9,7 @@ import zlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, mock_open, patch
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'ses_bridge'))
 import cg_worker as w
@@ -121,6 +121,48 @@ class CGTests(unittest.TestCase):
             self.assertIn('cinematic',cg.configure('style','cinematic') and cg.option('style','neutral'))
         _,meta=cg.split_response('{"messages":[],"dg_cg":null}')
         self.assertIs(meta,False)
+
+    def test_windows_absolute_path_never_reaches_renpy_loader(self):
+        path=r'C:\Users\Player\AppData\Local\DON-GEN\ses-connect\cg\scene.webp'
+        raw=b'RIFF test WEBP bytes'
+        im=SimpleNamespace(Data=Mock(return_value='image-data'),Scale=Mock(return_value='scaled-picture'),cache=SimpleNamespace(get=Mock()))
+        cg.install(SimpleNamespace(persistent=SimpleNamespace(dg_ses_cg_provider='wayward'),im=im),sys.executable)
+        cg.STATE['ready']=dict(path=path,width=1024,height=1024)
+        with patch('builtins.open',mock_open(read_data=raw)) as opening:
+            self.assertEqual(cg.image(),'scaled-picture')
+            self.assertEqual(cg.image(),'scaled-picture')
+            cg.dismiss();self.assertIsNone(cg.image());cg.reopen();self.assertEqual(cg.image(),'scaled-picture')
+            opening.assert_called_once_with(path,'rb')
+        content,filename=im.Data.call_args.args
+        self.assertEqual(content,raw);self.assertTrue(filename.endswith('.webp'))
+        self.assertNotIn('\\',filename);self.assertNotIn(':',filename)
+        im.Scale.assert_called_once_with('image-data',1080,1080)
+        im.cache.get.assert_called_once_with('scaled-picture',render=True)
+        cg.reset();self.assertIsNone(cg.STATE['picture']);self.assertIsNone(cg.image())
+
+    def test_external_png_and_deferred_decoder_failure(self):
+        path=Path(self.tmp.name)/'изображение.png';content=png(128,64);path.write_bytes(content)
+        picture=Mock();picture.load.side_effect=ValueError('bad image at render time')
+        im=SimpleNamespace(Data=Mock(return_value='image-data'),Scale=Mock(return_value=picture))
+        store=SimpleNamespace(persistent=SimpleNamespace(dg_ses_cg_provider='wayward'),im=im,_ai_log_note=Mock())
+        cg.install(store,sys.executable);cg.STATE['ready']=dict(path=str(path),width=128,height=64)
+        self.assertIsNone(cg.image());self.assertIsNone(cg.STATE['ready']);self.assertIsNone(cg.STATE['picture'])
+        self.assertIn('не отображена',cg.STATE['status']);self.assertIn('display-failed',store._ai_log_note.call_args.args[0])
+        self.assertIsNone(cg.image());picture.load.assert_called_once()
+        self.assertEqual(path.read_bytes(),content) # preserve original cache
+        picture.load.side_effect=None
+        cg.STATE['ready']=dict(path=str(path),width=128,height=64)
+        self.assertIs(cg.image(),picture);im.Scale.assert_called_with('image-data',1920,960)
+
+    def test_missing_and_oversize_file_do_not_enter_renderer(self):
+        im=SimpleNamespace(Data=Mock(),Scale=Mock())
+        cg.install(SimpleNamespace(persistent=SimpleNamespace(dg_ses_cg_provider='wayward'),im=im),sys.executable)
+        cg.STATE['ready']=dict(path=str(Path(self.tmp.name)/'absent.png'),width=100,height=100)
+        self.assertIsNone(cg.image());self.assertIsNone(cg.STATE['ready'])
+        cg.STATE['ready']=dict(path='scene.png',width=100,height=100)
+        with patch.object(cg,'MAX_IMAGE',5),patch('builtins.open',mock_open(read_data=b'123456')):
+            self.assertIsNone(cg.image())
+        im.Data.assert_not_called();im.Scale.assert_not_called()
 
     def test_budget_and_stale_result(self):
         st=SimpleNamespace(persistent=SimpleNamespace(dg_ses_cg_provider='wayward',dg_ses_cg_frequency='rare'),_ai_day_num=lambda:1,_ai_minute=lambda:500,_ai_bg='bg camp',_ai_scene_turns=1)
