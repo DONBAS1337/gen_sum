@@ -50,6 +50,7 @@ class CGTests(unittest.TestCase):
         post=[x for x in self.calls if x[0]=='POST'][0][2]
         self.assertEqual(post['width'],1344);self.assertEqual(post['imageType'],'ses-cg');self.assertNotIn('bypassCache',post)
         self.assertEqual(post['promptHash'],'a'*64)
+        self.assertIn('empty scenery',post['negativePrompt'])
         n=len(self.calls);self.assertTrue(w.execute(self.job,self.tmp.name)['cached']);self.assertEqual(len(self.calls),n)
     def test_busy_or_invalid_response(self):
         self.busy=True
@@ -71,7 +72,7 @@ class CGTests(unittest.TestCase):
     def test_split_and_off(self):
         plain='{"messages":[],"world_update":{}}'
         self.assertEqual(cg.split_response(plain),(plain,None))
-        raw='{"messages":[],"dg_cg":{"prompt":"A peaceful summer camp illustration"}}'
+        raw=json.dumps({'messages':[],'dg_cg':{'subjects':['A young adult in a green summer shirt'],'action':'Smiles and gestures toward a chair','setting':'Bright rehearsal room in daylight','shot':'medium'}})
         clean,meta=cg.split_response(raw);self.assertNotIn('dg_cg',json.loads(clean));self.assertTrue(meta)
         bad='{"messages":[],"messages":[],"dg_cg":{"prompt":"A peaceful illustration"}}'
         self.assertEqual(cg.split_response(bad),(bad,False))
@@ -108,7 +109,8 @@ class CGTests(unittest.TestCase):
         val={'messages':[{'type':'event','text':'hello'}]}
         with patch.object(cg,'accept') as submit:
             cg.finish(True,None,val,'x','bg int_musclub',False)
-            self.assertIn('no people',submit.call_args.args[0])
+            submit.assert_not_called()
+            self.assertIn('нет полноценного описания',cg.STATE['status'])
             submit.reset_mock()
             cg.finish(True,None,val,'x','bg int_musclub',True)
             cg.finish(True,False,val,'x','bg int_musclub',False)
@@ -121,6 +123,44 @@ class CGTests(unittest.TestCase):
             self.assertIn('cinematic',cg.configure('style','cinematic') and cg.option('style','neutral'))
         _,meta=cg.split_response('{"messages":[],"dg_cg":null}')
         self.assertIs(meta,False)
+
+    def test_story_frame_contract_and_cache_revision(self):
+        plan={'subjects':['A short-haired young adult in a green shirt','A young adult in a blue summer jacket'],
+              'action':'Both laugh while sharing a sheet of handwritten music',
+              'setting':'Camp rehearsal room, clear afternoon light','shot':'two_shot'}
+        raw=json.dumps({'messages':[{'text':'untouched'}],'dg_cg':plan})
+        clean,meta=cg.split_response(raw)
+        self.assertEqual(json.loads(clean),{'messages':[{'text':'untouched'}]})
+        self.assertIn('Both laugh',meta);self.assertIn('two-shot',meta)
+        for bad in [dict(plan,subjects=[]),dict(plan,subjects=['A person alone']),dict(plan,shot='portrait'),
+                    dict(plan,action=''),dict(plan,setting='x'*171),dict(plan,shot=[]),{'prompt':'An empty room with a book'}]:
+            _,m=cg.split_response(json.dumps({'messages':[],'dg_cg':bad}))
+            self.assertIsNone(m)
+        st=SimpleNamespace(persistent=SimpleNamespace(dg_ses_cg_provider='wayward'),_ai_day_num=lambda:1,_ai_minute=lambda:500)
+        ws={'world_seed':123};st._ai_run_data=lambda:SimpleNamespace(ai_world_state=ws,ai_full_history={})
+        cg.install(st,sys.executable)
+        val={'messages':[{'text':'untouched'}]}
+        before=cg.event_key('x',val)
+        cg.configure('style','warm')
+        self.assertNotEqual(before,cg.event_key('x',val))
+        gate=threading.Event()
+        with patch.object(cg,'invoke',side_effect=lambda *a:(gate.set() or {'ok':False,'error':'test'})) as call:
+            cg.accept(meta,val,'x');self.assertTrue(gate.wait(1))
+            prompt=call.call_args.args[0]['prompt']
+            self.assertTrue(prompt.startswith(meta));self.assertIn('cel shading',prompt)
+            self.assertIn('preserve distinct colors',prompt)
+            self.assertNotIn('untouched',prompt)
+            for _ in range(100):
+                if not cg.STATE['job']:break
+                threading.Event().wait(.01)
+        self.assertFalse(cg.STATE['job'])
+
+    def test_health_exposes_landscape_capability(self):
+        with patch.object(cg,'invoke',side_effect=lambda req,timeout:w.execute(req,self.tmp.name)):
+            cg.install(SimpleNamespace(persistent=SimpleNamespace(dg_ses_cg_provider='wayward',dg_ses_cg_url=self.job['url'])),sys.executable)
+            self.assertIn('1344×768',cg.test())
+            self.cap=False
+            self.assertIn('1024×1024',cg.test())
 
     def test_windows_absolute_path_never_reaches_renpy_loader(self):
         path=r'C:\Users\Player\AppData\Local\DON-GEN\ses-connect\cg\scene.webp'

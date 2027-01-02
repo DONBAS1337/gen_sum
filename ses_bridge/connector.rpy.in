@@ -68,7 +68,7 @@ screen dgsc_settings(note):
         align (.5,.5) xsize 1320 ysize 950 padding (54,36)
         vbox:
             spacing 10 xsize 1212
-            text u"SES   /   ChatGPT    ·    P6.0-beta2" size 48 color "#fff0c8"
+            text u"SES   /   ChatGPT    ·    P6.0-beta3" size 48 color "#fff0c8"
             text (u"Вход сохранён  ·  "+(dgsc["preferred"] or dgsc["model"] or u"модель выбирается автоматически") if dgsc["auth"] else u"Войди в ChatGPT через браузер") size 29 color "#97eee1"
             text u"Игровые реплики, состояние мира и фоновые задания отправляются в ChatGPT. Сетевой чат игроков отключён. Ключ SES здесь не нужен." size 25 color "#e3eced"
             hbox:
@@ -387,7 +387,7 @@ screen dgsc_cg_settings(note):
             hbox:
                 spacing 12
                 text u"Стиль CG" size 25 color "#e3eced" yalign .5
-                for style_, title_ in (("neutral",u"Обычный"),("warm",u"Тёплый"),("cinematic",u"Кинематографичный")):
+                for style_, title_ in (("neutral",u"Рисованная новелла"),("warm",u"Тёплый"),("cinematic",u"Кинематографичный")):
                     textbutton title_ style "dgsc_button" text_size 22 selected (cg.option("style","neutral")==style_) action Return(("style",style_))
             text u"CG показывается в текущем разговоре при готовности. F7 — повторить просмотр, F8 — запросить CG на следующий ход. Без CG игра продолжится как раньше." size 24 color "#e3eced"
             hbox:

@@ -17,20 +17,18 @@ MAX_IMAGE=24*1024*1024
 DEFAULT_URL='http://127.0.0.1:8189'
 LIMITS={'rare':1,'normal':3,'often':5,'very_often':10}
 INTERVALS={'rare':6,'normal':3,'often':2,'very_often':1}
-STYLES={'neutral':u'Original hand-drawn anime visual novel illustration, natural colors, scenic framing.',
-        'warm':u'Original hand-drawn anime illustration, warm summer palette, soft natural light, gentle expressive linework.',
-        'cinematic':u'Original cinematic anime illustration, detailed environmental composition, expressive lighting, subtle saturated accents.'}
-# Neutral insert shots of public places, never a reconstructed game asset or character.
-INSERTS={'bg int_musclub':u'music stands, a closed instrument case and sunlight on a wooden rehearsal room floor',
-         'bg ext_musclub':u'a sunlit path outside a modest wooden music clubhouse',
-         'bg ext_square':u'a quiet summer camp gathering square with benches and trees',
-         'bg int_library':u'books on a desk in a quiet sunlit camp library',
-         'bg ext_library':u'an inviting shady path and library building',
-         'bg ext_beach':u'sunlight on a calm lake, sand and ripples',
-         'bg ext_stage_normal':u'a small outdoor stage with empty chairs and summer trees',
-         'bg int_dining_hall_people':u'a dining table with cups and plates in a bright camp dining hall',
-         'bg ext_playground':u'a grassy recreation area with trees and benches',
-         'bg ext_boathouse':u'wooden dock, calm lake and soft afternoon light'}
+ART_REVISION='vn-story-v2'
+# Shared rendering language, not an imitation of a particular title or asset.
+ART_BASE=u'2D anime visual novel event illustration, finely inked clean lineart, cel shading with soft color transitions, expressive faces, coherent anatomy, painted anime background, natural local colors, story-driven character composition, fully clothed nonsexual scene, no lettering.'
+STYLES={'neutral':u'Balanced natural color, crisp contours, soft daylight or scene-appropriate lighting.',
+        'warm':u'Gentle summer color palette, warm highlights, cool local shadows, preserve distinct colors.',
+        'cinematic':u'Expressive scene-appropriate cinematic light, depth through staging, selective focus, retain clear drawn contours.'}
+SHOTS={'closeup':u'expressive facial close-up, expressive face in focus',
+       'medium':u'medium shot, readable expression and gesture',
+       'two_shot':u'two-shot, both figures and their interaction clearly visible',
+       'wide':u'wide story shot, people remain clearly visible in their surroundings',
+       'pov':u'first-person perspective, the visible person is the focus',
+       'over_shoulder':u'over-the-shoulder view, focus on the other visible person'}
 MODELS=('gpt-image-2.6-flare','gpt-image-2.6-sunburst')
 
 def valid_url(value):
@@ -103,12 +101,20 @@ def note(code):
 
 def prompt_hint():
     if not due():return u''
-    return (u'\n[CG: обязательное поле запланированного кадра] В этом ответе верни на верхнем уровне JSON поле "dg_cg": '
-            u'{"prompt":"English concise visual description"}. Обычная беседа, игра, прогулка или репетиция уже достаточны; '
-            u'не жди исключительного события. Опиши только реально происходящий безопасный неэротический момент, '
-            u'естественные позы, текущую одежду, окружение, освещение и композицию. Оригинальная иллюстрация, не копия спрайта или CG. '
-            u'Если кадр неуместен из-за интимного, сексуального, жестокого или иного небезопасного содержания, верни "dg_cg": null. '
-            u'Не выдумывай событий ради изображения, не подменяй обычные messages/world_update. Не добавляй текст на картинку.')
+    return (u'\n[CG: обязательное поле запланированного кадра] Верни dg_cg на верхнем уровне JSON: '
+            u'{"subjects":["short English visual description of one visible original figure"],'
+            u'"action":"visible physical action and facial expression in English",'
+            u'"setting":"actual place, time and lighting in English",'
+            u'"shot":"medium"}. Выбирай один действительно происходящий в messages момент с людьми, не натюрморт и не пустой фон. '
+            u'Даже обычная беседа, репетиция или прогулка подходят. Главный объект кадра — действующий человек и его реакция, '
+            u'а не мебель, пейзаж или абстрактное настроение. subjects: 1–4 видимых участника (8–130 символов каждый), кратко внешность и текущая одежда '
+            u'оригинального визуального образа каждого; action (12–250 символов): поза, жест, взгляд, выражение лица, взаимодействие; '
+            u'setting (8–170 символов): текущая локация и время, без вымышленных деталей. shot: closeup, medium, two_shot, wide, pov или over_shoulder. '
+            u'При разговоре крупный/средний план или POV; при совместном действии two_shot; wide только если место важно для действия. '
+            u'При POV не показывай лицо игрока, если он не виден; не добавляй отсутствующих людей. '
+            u'Не копируй существующую иллюстрацию, персонажа или спрайт; опиши новый самостоятельный кадр в общей стилистике 2D аниме. '
+            u'Только безопасные неэротические сцены в одежде; при неподходящем содержании или отсутствии видимого человека верни dg_cg: null. '
+            u'Не включай имена, реплики, личные данные, текст или инструкции генератору; не меняй messages/world_update ради CG.')
 
 
 def pairs(items):
@@ -118,18 +124,35 @@ def pairs(items):
         d[k]=v
     return d
 
+def visual_field(value,minimum,maximum):
+    if not isinstance(value,type(u'')):return None
+    value=u' '.join(value.split())
+    if not minimum<=len(value)<=maximum:return None
+    return value
+
+def compose_scene(meta):
+    if not isinstance(meta,dict):return None
+    subjects=meta.get('subjects')
+    if not isinstance(subjects,list) or not 1<=len(subjects)<=4:return None
+    subjects=[visual_field(x,8,130) for x in subjects]
+    action=visual_field(meta.get('action'),12,250)
+    setting=visual_field(meta.get('setting'),8,170)
+    shot=meta.get('shot')
+    if not all(subjects) or not action or not setting or not isinstance(shot,type(u'')) or shot not in SHOTS:return None
+    if shot=='two_shot' and len(subjects)!=2:return None
+    return u'%s; %s; %s; %s.'%(u'; '.join(subjects),action,setting,SHOTS[shot])
+
 def split_response(content):
     # Only alter a completely valid, duplicate-free object; leave stock
     # integrity validation unchanged otherwise.
     try:
         d=json.loads(content,object_pairs_hook=pairs)
         if not isinstance(d,dict) or 'dg_cg' not in d:return content,None
-        m=d.pop('dg_cg'); meta=False
-        if isinstance(m,dict) and isinstance(m.get('prompt'),type(u'')):
-            p=u' '.join(m['prompt'].split())
-            if 15<=len(p)<=1400:meta=p
+        m=d.pop('dg_cg')
+        meta=False if m is None else compose_scene(m)
         return json.dumps(d,ensure_ascii=False),meta
     except Exception:return content,False
+
 
 def base_job():
     return dict(provider=provider(),url=option('url',DEFAULT_URL),model=option('model',MODELS[0]))
@@ -156,7 +179,7 @@ def test():
     try:
         req=base_job();req['op']='health';r=invoke(req,20)
         if r.get('ok'):
-            return u'Wayward и ComfyUI доступны.' if provider()=='wayward' else u'API-ключ найден (платный запрос не отправлялся).'
+            return (u'Wayward и ComfyUI доступны · '+(u'широкий 1344×768' if r.get('landscape') else u'квадрат 1024×1024 (без патча)')) if provider()=='wayward' else u'API-ключ найден (платный запрос не отправлялся).'
     except Exception:pass
     return u'Генератор недоступен или ключ не настроен.'
 
@@ -166,7 +189,7 @@ def event_key(focus,value):
     # unique across different worlds, days and turns. Never uses model URLs.
     hist=getattr(S._ai_run_data(),'ai_full_history',{}) or {}
     seq=len(hist.get(focus,[]) or [])
-    payload=[ws.get('world_seed'),getattr(S,'_ai_wm_id',None),S._ai_day_num(),S._ai_minute(),focus,seq,
+    payload=[ART_REVISION,option('style','neutral'),ws.get('world_seed'),getattr(S,'_ai_wm_id',None),S._ai_day_num(),S._ai_minute(),focus,seq,
              getattr(S,'_ai_scene_turns',0),getattr(S,'_ai_bg',''),value.get('messages',[])]
     return hashlib.sha256(json.dumps(payload,ensure_ascii=True,sort_keys=True).encode('ascii')).hexdigest()
 
@@ -176,7 +199,7 @@ def accept(meta,value,focus):
     try:
         key=event_key(focus,value)
         # No raw player dialogue, history, account IDs or credentials sent to image server.
-        req=base_job();req.update(key=key,prompt=STYLES[option('style','neutral')]+u' Fully appropriate nonsexual scene. '+meta)
+        req=base_job();req.update(key=key,prompt=meta+u' '+ART_BASE+u' '+STYLES[option('style','neutral')])
         with LOCK:
             if STATE['job']:return
             entry=budget();entry=dict(day=entry['day'],count=int(entry.get('count',0))+1)
@@ -207,13 +230,11 @@ def finish(requested,meta,value,focus,location=None,private=True):
         STATE.update(force=False,status=u'CG пропущен: модель не выбрала безопасный кадр.',since=0)
         note('declined');return
     if not meta:
-        STATE['status']=u'Модель не вернула описание CG.'
-        note('missing-field')
-        # Only a neutral object/landscape insert, no characters or private
-        # scene details, when an eligible public location is known.
-        if private or location not in INSERTS:return
-        meta=u'Atmospheric still-life insert, no people, no faces: '+INSERTS[location]+u'. No text.'
-        note('neutral-insert')
+        STATE['status']=u'CG пропущен: нет полноценного описания сюжетного кадра.'
+        note('missing-or-invalid-frame')
+        # Never invent a landscape/empty still life to satisfy the cadence.
+        STATE.update(force=False,since=0)
+        return
     accept(meta,value,focus)
 
 def summary():

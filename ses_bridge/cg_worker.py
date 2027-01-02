@@ -111,7 +111,7 @@ def wayward(job):
     # safe default until an explicitly landscape-capable server is selected.
     landscape='ses-cg-landscape' in (health.get('capabilities') or [])
     body=dict(talentId=name,talentName=name,imageType='ses-cg',prompt=job['prompt'],
-              negativePrompt='text, watermark, extra limbs, nudity, sexual content',workflow='illustrious',
+              negativePrompt='photorealistic, 3d render, oil painting, vintage sepia filter, empty scenery, still life, faceless figures, chibi, text, watermark, logo, extra limbs, malformed hands, duplicate people, nudity, sexual content',workflow='illustrious',
               promptHash=key,seed=int(key[:8],16),width=1344 if landscape else 1024,height=768 if landscape else 1024)
     r=obj(base+'/api/image/generate',body,timeout=25)
     deadline=time.monotonic()+120
@@ -141,7 +141,7 @@ def execute(job,root=None):
     root=cache_root() if root is None else Path(root)
     if job.get('op')=='health':
         if job.get('provider')=='wayward':
-            r=obj(endpoint(job['url'])+'/api/image/health'); return dict(ok=r.get('status')=='ok' and r.get('comfyui')=='connected' and r.get('server')=='wayward-imagegen')
+            r=obj(endpoint(job['url'])+'/api/image/health'); return dict(ok=r.get('status')=='ok' and r.get('comfyui')=='connected' and r.get('server')=='wayward-imagegen',landscape='ses-cg-landscape' in (r.get('capabilities') or []))
         return dict(ok=bool(os.environ.get('OPENAI_API_KEY','').strip())) if job.get('provider')=='openai' else dict(ok=False)
     key=job.get('key',''); prompt=job.get('prompt')
     if not KEY.fullmatch(key) or not isinstance(prompt,str) or not 1<=len(prompt)<=1800: raise Failure('format')
