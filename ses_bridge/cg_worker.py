@@ -97,6 +97,26 @@ def store(root,key,raw):
         if os.path.exists(tmp): os.unlink(tmp)
     return dict(ok=True,path=str(p),width=w,height=h,cached=False)
 
+def render_options(job):
+    raw=job.get('render',{})
+    if not isinstance(raw,dict):raise Failure('render-options')
+    result={}
+    ranges={'steps':(12,48),'cfg':(1,9),'loraStrength':(0,1),'artLoraStrength':(0,1)}
+    extensions={'checkpoint':('safetensors','ckpt'),'artLora':('safetensors',),'portraitReference':('jpg','jpeg','png','webp')}
+    for name,value in raw.items():
+        if name in ranges:
+            low,high=ranges[name]
+            if isinstance(value,bool) or not isinstance(value,(int,float)) or not low<=value<=high or (name=='steps' and value!=int(value)):
+                raise Failure('render-options')
+            result[name]=value
+        elif name in extensions:
+            if not isinstance(value,str) or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9 _.-]{0,119}',value) or '..' in value or value.rsplit('.',1)[-1].lower() not in extensions[name]:
+                raise Failure('render-asset')
+            result[name]=value
+        else:raise Failure('render-options')
+    if 'artLoraStrength' in result and 'artLora' not in result:raise Failure('render-options')
+    return result
+
 def wayward(job):
     base=endpoint(job['url']); key=job['key']
     health=obj(base+'/api/image/health')
@@ -109,12 +129,17 @@ def wayward(job):
     name='ses-cg-'+key
     # Existing v0.1.0 always flips landscape presets to portrait. Square is the
     # safe default until an explicitly landscape-capable server is selected.
-    landscape='ses-cg-landscape' in (health.get('capabilities') or [])
+    caps=health.get('capabilities') or []
+    landscape='ses-cg-landscape' in caps
+    render=render_options(job)
+    if ('artLora' in render or 'portraitReference' in render) and 'ses-cg-art-v2' not in caps:
+        raise Failure('wayward-art-patch-required')
     body=dict(talentId=name,talentName=name,imageType='ses-cg',prompt=job['prompt'],
-              negativePrompt='photorealistic, 3d render, oil painting, vintage sepia filter, empty scenery, still life, faceless figures, chibi, text, watermark, logo, extra limbs, malformed hands, duplicate people, nudity, sexual content',workflow='illustrious',
+              negativePrompt='monochrome, greyscale, unfinished sketch, pencil drawing, paper texture, sepia, military uniform, peaked cap, epaulettes, weapons, chibi, photorealistic, 3d render, empty scenery, extra limbs, malformed hands, duplicate people, text, watermark, nudity, sexual content',workflow='illustrious',
               promptHash=key,seed=int(key[:8],16),width=1344 if landscape else 1024,height=768 if landscape else 1024)
+    body.update(render)
     r=obj(base+'/api/image/generate',body,timeout=25)
-    deadline=time.monotonic()+120
+    deadline=time.monotonic()+300
     while r.get('status') in ('queued','processing'):
         if time.monotonic()>=deadline: raise Failure('timeout')
         pid=r.get('promptId')
@@ -141,12 +166,13 @@ def execute(job,root=None):
     root=cache_root() if root is None else Path(root)
     if job.get('op')=='health':
         if job.get('provider')=='wayward':
-            r=obj(endpoint(job['url'])+'/api/image/health'); return dict(ok=r.get('status')=='ok' and r.get('comfyui')=='connected' and r.get('server')=='wayward-imagegen',landscape='ses-cg-landscape' in (r.get('capabilities') or []))
+            r=obj(endpoint(job['url'])+'/api/image/health'); return dict(ok=r.get('status')=='ok' and r.get('comfyui')=='connected' and r.get('server')=='wayward-imagegen',landscape='ses-cg-landscape' in (r.get('capabilities') or []),art='ses-cg-art-v2' in (r.get('capabilities') or []))
         return dict(ok=bool(os.environ.get('OPENAI_API_KEY','').strip())) if job.get('provider')=='openai' else dict(ok=False)
     key=job.get('key',''); prompt=job.get('prompt')
     if not KEY.fullmatch(key) or not isinstance(prompt,str) or not 1<=len(prompt)<=1800: raise Failure('format')
     provider=job.get('provider')
     if provider not in ('wayward','openai'): raise Failure('provider')
+    if provider=='wayward':render_options(job)
     hit=existing(root,key)
     if hit: return hit
     data=wayward(job) if provider=='wayward' else openai_image(job)

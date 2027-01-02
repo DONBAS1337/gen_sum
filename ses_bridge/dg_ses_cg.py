@@ -4,6 +4,7 @@ from __future__ import unicode_literals
 import hashlib
 import json
 import os
+import re
 import subprocess
 import sys
 import threading
@@ -17,9 +18,34 @@ MAX_IMAGE=24*1024*1024
 DEFAULT_URL='http://127.0.0.1:8189'
 LIMITS={'rare':1,'normal':3,'often':5,'very_often':10}
 INTERVALS={'rare':6,'normal':3,'often':2,'very_often':1}
-ART_REVISION='vn-story-v2'
+ART_REVISION='vn-story-v3'
+QUALITY={'server':{},'balanced':dict(steps=28,cfg=5.5,loraStrength=0.0),
+         'high':dict(steps=36,cfg=6.0,loraStrength=0.0)}
+FILE_TYPES={'checkpoint':('safetensors','ckpt'),'art_lora':('safetensors',),'reference':('png','jpg','jpeg','webp')}
+NUMBERS={'steps':(12,48,28),'cfg':(1.0,9.0,5.5),'speed_strength':(0.0,1.0,0.0),'art_strength':(0.0,1.0,0.65)}
+
+def asset_name(name,value):
+    if not isinstance(value,type(u'')):return None
+    value=value.strip()
+    if not value:return u''
+    if len(value)>120 or not re.match(r'^[A-Za-z0-9][A-Za-z0-9 _.-]*$',value) or '..' in value:return None
+    if value.rsplit('.',1)[-1].lower() not in FILE_TYPES[name]:return None
+    return value
+
+def numeric(name,value):
+    try:
+        if isinstance(value,bool):return None
+        lower,upper,default=NUMBERS[name]
+        n=float(value)
+        if not lower<=n<=upper:return None
+        if name=='steps':
+            if n!=int(n):return None
+            return int(n)
+        return round(n,2)
+    except (TypeError,ValueError,OverflowError):return None
+
 # Shared rendering language, not an imitation of a particular title or asset.
-ART_BASE=u'2D anime visual novel event illustration, finely inked clean lineart, cel shading with soft color transitions, expressive faces, coherent anatomy, painted anime background, natural local colors, story-driven character composition, fully clothed nonsexual scene, no lettering.'
+ART_BASE=u'Finished full-color 2D anime visual novel event illustration, polished color fills, clear dark contours, colored cel shadows, lively natural skin tones, expressive faces, coherent age-appropriate proportions, painted background, civilian summer camp clothes, readable character action, nonsexual scene.'
 STYLES={'neutral':u'Balanced natural color, crisp contours, soft daylight or scene-appropriate lighting.',
         'warm':u'Gentle summer color palette, warm highlights, cool local shadows, preserve distinct colors.',
         'cinematic':u'Expressive scene-appropriate cinematic light, depth through staging, selective focus, retain clear drawn contours.'}
@@ -48,9 +74,15 @@ def option(name,default):
     # read, including values from an older or partially initialized install.
     value=getattr(S.persistent,'dg_ses_cg_'+name,None) if S is not None else None
     if name=='url':return value.strip().rstrip('/') if valid_url(value) else default
-    choices={'provider':('off','wayward','openai'),'frequency':tuple(LIMITS),'model':MODELS,'style':tuple(STYLES)}.get(name)
+    choices={'provider':('off','wayward','openai'),'frequency':tuple(LIMITS),'model':MODELS,'style':tuple(STYLES),'quality':tuple(QUALITY)+('custom',)}.get(name)
     if choices is not None:
         return value if isinstance(value,type(u'')) and value in choices else default
+    if name in FILE_TYPES:
+        checked=asset_name(name,value)
+        return default if checked is None else checked
+    if name in NUMBERS:
+        checked=numeric(name,value)
+        return default if checked is None else checked
     return default if value is None else value
 
 def provider():
@@ -62,6 +94,16 @@ def configure(name,value):
     elif name=='frequency' and value in LIMITS:S.persistent.dg_ses_cg_frequency=value
     elif name=='model' and value in MODELS:S.persistent.dg_ses_cg_model=value
     elif name=='style' and value in STYLES:S.persistent.dg_ses_cg_style=value
+    elif name=='quality' and value in tuple(QUALITY)+('custom',):S.persistent.dg_ses_cg_quality=value
+    elif name in FILE_TYPES:
+        checked=asset_name(name,value)
+        if checked is None:return u'Укажи только имя файла с подходящим расширением, без пути.'
+        setattr(S.persistent,'dg_ses_cg_'+name,checked)
+    elif name in NUMBERS:
+        checked=numeric(name,value)
+        if checked is None:return u'Допустимый диапазон: %s–%s.'%NUMBERS[name][:2]
+        setattr(S.persistent,'dg_ses_cg_'+name,checked)
+        if name!='art_strength':S.persistent.dg_ses_cg_quality='custom'
     elif name=='url':
         if not valid_url(value):return u'Укажи адрес HTTP(S) без пути, логина или пароля.'
         S.persistent.dg_ses_cg_url=value.strip().rstrip('/')
@@ -108,7 +150,7 @@ def prompt_hint():
             u'"shot":"medium"}. Выбирай один действительно происходящий в messages момент с людьми, не натюрморт и не пустой фон. '
             u'Даже обычная беседа, репетиция или прогулка подходят. Главный объект кадра — действующий человек и его реакция, '
             u'а не мебель, пейзаж или абстрактное настроение. subjects: 1–4 видимых участника (8–130 символов каждый), кратко внешность и текущая одежда '
-            u'оригинального визуального образа каждого; action (12–250 символов): поза, жест, взгляд, выражение лица, взаимодействие; '
+            u'оригинального визуального образа каждого. Укажи цвет волос, одежды и конкретный крой. Обычная лагерная форма — гражданская, не военная; не добавляй фуражки, погоны и оружие. action (12–250 символов): поза, жест, взгляд, выражение лица, взаимодействие; '
             u'setting (8–170 символов): текущая локация и время, без вымышленных деталей. shot: closeup, medium, two_shot, wide, pov или over_shoulder. '
             u'При разговоре крупный/средний план или POV; при совместном действии two_shot; wide только если место важно для действия. '
             u'При POV не показывай лицо игрока, если он не виден; не добавляй отсутствующих людей. '
@@ -149,13 +191,36 @@ def split_response(content):
         d=json.loads(content,object_pairs_hook=pairs)
         if not isinstance(d,dict) or 'dg_cg' not in d:return content,None
         m=d.pop('dg_cg')
-        meta=False if m is None else compose_scene(m)
+        scene=compose_scene(m)
+        meta=False if m is None else (dict(prompt=scene,count=len(m['subjects']),shot=m['shot']) if scene else None)
         return json.dumps(d,ensure_ascii=False),meta
     except Exception:return content,False
 
 
 def base_job():
     return dict(provider=provider(),url=option('url',DEFAULT_URL),model=option('model',MODELS[0]))
+
+def quality_opts(meta=None):
+    if provider()!='wayward':return {}
+    quality=option('quality','balanced')
+    result=dict(QUALITY.get(quality,{}))
+    if quality=='custom':
+        result=dict(steps=option('steps',28),cfg=option('cfg',5.5),loraStrength=option('speed_strength',0.0))
+    checkpoint=option('checkpoint',u'')
+    if checkpoint:result['checkpoint']=checkpoint
+    art=option('art_lora',u'')
+    if art:result.update(artLora=art,artLoraStrength=option('art_strength',0.65))
+    # Only for a manually requested, single visible original figure; never
+    # apply one portrait identity automatically to every character or group.
+    ref=option('reference',u'')
+    if ref and STATE.get('force') and isinstance(meta,dict) and meta.get('count')==1:
+        result['portraitReference']=ref
+    return result
+
+def quality_summary():
+    q=quality_opts()
+    return u'Настройки сервера' if not q.get('steps') else u'%s шагов · CFG %s · ускорение %s'%(q['steps'],q['cfg'],q['loraStrength'])
+
 
 def invoke(job,timeout):
     args=[PYTHON,'-I','-B',os.path.join(ROOT,'worker','cg_worker.py')]
@@ -177,19 +242,19 @@ def invoke(job,timeout):
 def test():
     if provider()=='off':return u'CG отключены.'
     try:
-        req=base_job();req['op']='health';r=invoke(req,20)
+        req=base_job();req.update(op='health',render=quality_opts());r=invoke(req,35)
         if r.get('ok'):
-            return (u'Wayward и ComfyUI доступны · '+(u'широкий 1344×768' if r.get('landscape') else u'квадрат 1024×1024 (без патча)')) if provider()=='wayward' else u'API-ключ найден (платный запрос не отправлялся).'
+            return (u'Wayward и ComfyUI доступны · '+(u'широкий 1344×768' if r.get('landscape') else u'квадрат 1024×1024 (без патча)')+ (u' · арт-патч доступен' if r.get('art') else u' · без арт-патча')) if provider()=='wayward' else u'API-ключ найден (платный запрос не отправлялся).'
     except Exception:pass
     return u'Генератор недоступен или ключ не настроен.'
 
-def event_key(focus,value):
+def event_key(focus,value,render=None):
     ws=world()
     # Stable for an identical accepted event within the same save timeline;
     # unique across different worlds, days and turns. Never uses model URLs.
     hist=getattr(S._ai_run_data(),'ai_full_history',{}) or {}
     seq=len(hist.get(focus,[]) or [])
-    payload=[ART_REVISION,option('style','neutral'),ws.get('world_seed'),getattr(S,'_ai_wm_id',None),S._ai_day_num(),S._ai_minute(),focus,seq,
+    payload=[ART_REVISION,option('style','neutral'),provider(),option('model',MODELS[0]),render if render is not None else quality_opts(),ws.get('world_seed'),getattr(S,'_ai_wm_id',None),S._ai_day_num(),S._ai_minute(),focus,seq,
              getattr(S,'_ai_scene_turns',0),getattr(S,'_ai_bg',''),value.get('messages',[])]
     return hashlib.sha256(json.dumps(payload,ensure_ascii=True,sort_keys=True).encode('ascii')).hexdigest()
 
@@ -197,9 +262,10 @@ def accept(meta,value,focus):
     if not meta or not eligible() or not isinstance(value,dict) or value.get('error'):return
     if not isinstance(value.get('messages'),list) or not value['messages']:return
     try:
-        key=event_key(focus,value)
+        render=quality_opts(meta)
+        key=event_key(focus,value,render)
         # No raw player dialogue, history, account IDs or credentials sent to image server.
-        req=base_job();req.update(key=key,prompt=meta+u' '+ART_BASE+u' '+STYLES[option('style','neutral')])
+        req=base_job();req.update(key=key,render=render,prompt=(meta['prompt'] if isinstance(meta,dict) else meta)+u' '+ART_BASE+u' '+STYLES[option('style','neutral')])
         with LOCK:
             if STATE['job']:return
             entry=budget();entry=dict(day=entry['day'],count=int(entry.get('count',0))+1)
@@ -207,7 +273,7 @@ def accept(meta,value,focus):
             epoch=STATE['epoch'];STATE.update(job=key,status=u'Создаётся CG…',ready=None,picture=None,shown=False,force=False,since=0)
         note('queued')
         def work():
-            try:r=invoke(req,185)
+            try:r=invoke(req,385)
             except Exception:r=dict(ok=False,error='worker')
             with LOCK:
                 STATE['job']=None

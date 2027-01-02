@@ -22,7 +22,7 @@ def png(w=64,h=64):
 class CGTests(unittest.TestCase):
     def setUp(self):
         self.tmp=tempfile.TemporaryDirectory();self.addCleanup(self.tmp.cleanup)
-        self.calls=[];self.busy=False;self.cap=True; self.invalid=False
+        self.calls=[];self.busy=False;self.cap=True; self.art=True; self.invalid=False
         owner=self
         class Handler(BaseHTTPRequestHandler):
             def log_message(self,*a):pass
@@ -31,7 +31,7 @@ class CGTests(unittest.TestCase):
                 self.send_response(code);self.send_header('Content-Length',str(len(data)));self.end_headers();self.wfile.write(data)
             def do_GET(self):
                 owner.calls.append(('GET',self.path))
-                if self.path=='/api/image/health':self.send(dict(server='wayward-imagegen',status='ok',comfyui='connected',jobs={'active':int(owner.busy)},capabilities=['ses-cg-landscape'] if owner.cap else []))
+                if self.path=='/api/image/health':self.send(dict(server='wayward-imagegen',status='ok',comfyui='connected',jobs={'active':int(owner.busy)},capabilities=(['ses-cg-landscape'] if owner.cap else [])+(['ses-cg-art-v2'] if owner.art else [])))
                 elif self.path=='/api/image/status/job-1':self.send(dict(status='completed',imageUrl='/images/scene.png'))
                 elif self.path=='/images/scene.png':self.send(b'invalid' if owner.invalid else png(128,64))
                 else:self.send({},404)
@@ -131,7 +131,7 @@ class CGTests(unittest.TestCase):
         raw=json.dumps({'messages':[{'text':'untouched'}],'dg_cg':plan})
         clean,meta=cg.split_response(raw)
         self.assertEqual(json.loads(clean),{'messages':[{'text':'untouched'}]})
-        self.assertIn('Both laugh',meta);self.assertIn('two-shot',meta)
+        self.assertIn('Both laugh',meta['prompt']);self.assertIn('two-shot',meta['prompt']);self.assertEqual(meta['count'],2)
         for bad in [dict(plan,subjects=[]),dict(plan,subjects=['A person alone']),dict(plan,shot='portrait'),
                     dict(plan,action=''),dict(plan,setting='x'*171),dict(plan,shot=[]),{'prompt':'An empty room with a book'}]:
             _,m=cg.split_response(json.dumps({'messages':[],'dg_cg':bad}))
@@ -147,7 +147,7 @@ class CGTests(unittest.TestCase):
         with patch.object(cg,'invoke',side_effect=lambda *a:(gate.set() or {'ok':False,'error':'test'})) as call:
             cg.accept(meta,val,'x');self.assertTrue(gate.wait(1))
             prompt=call.call_args.args[0]['prompt']
-            self.assertTrue(prompt.startswith(meta));self.assertIn('cel shading',prompt)
+            self.assertTrue(prompt.startswith(meta['prompt']));self.assertIn('cel shadows',prompt)
             self.assertIn('preserve distinct colors',prompt)
             self.assertNotIn('untouched',prompt)
             for _ in range(100):
@@ -161,6 +161,43 @@ class CGTests(unittest.TestCase):
             self.assertIn('1344×768',cg.test())
             self.cap=False
             self.assertIn('1024×1024',cg.test())
+
+    def test_render_presets_and_art_options(self):
+        cg.install(SimpleNamespace(persistent=SimpleNamespace(dg_ses_cg_provider='wayward')),sys.executable)
+        self.assertEqual(cg.quality_opts(),dict(steps=28,cfg=5.5,loraStrength=0.0))
+        cg.configure('quality','high');self.assertEqual(cg.quality_opts()['steps'],36)
+        cg.configure('steps','30');cg.configure('cfg','5.2')
+        self.assertEqual(cg.option('quality','balanced'),'custom')
+        self.assertEqual(cg.quality_opts()['steps'],30)
+        self.assertIn('диапазон',cg.configure('cfg','nan'))
+        self.assertIn('имя',cg.configure('art_lora','../bad.safetensors'))
+        cg.configure('art_lora','original-style.safetensors');cg.configure('art_strength','0.7')
+        cg.configure('checkpoint','original-anime.safetensors')
+        cg.configure('reference','original-portrait.png')
+        render=cg.quality_opts({'count':1})
+        self.assertNotIn('portraitReference',render)
+        cg.STATE['force']=True
+        self.assertNotIn('portraitReference',cg.quality_opts({'count':2}))
+        self.assertIn('portraitReference',cg.quality_opts({'count':1}))
+        self.assertEqual(render['artLora'],'original-style.safetensors')
+        with patch.object(w.time,'sleep'):
+            w.execute(dict(self.job,render=render),self.tmp.name)
+        post=[x for x in self.calls if x[0]=='POST'][0][2]
+        self.assertEqual(post['steps'],30);self.assertEqual(post['artLoraStrength'],0.7)
+        self.assertEqual(post['checkpoint'],'original-anime.safetensors')
+        cg.configure('provider','openai');self.assertEqual(cg.quality_opts(),{})
+
+    def test_render_asset_validation_and_capability(self):
+        for render in [{'steps':1000},{'cfg':float('nan')},{'loraStrength':True},{'artLora':'C:/x.safetensors'},
+                       {'artLora':'../x.safetensors'},{'portraitReference':'../../x.png'},{'artLoraStrength':0.5}]:
+            with self.assertRaises(w.Failure):w.execute(dict(self.job,render=render),self.tmp.name)
+        self.art=False
+        with self.assertRaisesRegex(w.Failure,'patch-required'):
+            w.execute(dict(self.job,render={'artLora':'original.safetensors'}),self.tmp.name)
+        self.assertFalse(any(x[0]=='POST' for x in self.calls))
+        with patch.object(w.time,'sleep'):
+            w.execute(dict(self.job,render={'steps':28,'cfg':5.5,'loraStrength':0}),self.tmp.name)
+        self.assertTrue(any(x[0]=='POST' for x in self.calls))
 
     def test_windows_absolute_path_never_reaches_renpy_loader(self):
         path=r'C:\Users\Player\AppData\Local\DON-GEN\ses-connect\cg\scene.webp'

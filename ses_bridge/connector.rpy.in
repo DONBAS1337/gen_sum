@@ -68,7 +68,7 @@ screen dgsc_settings(note):
         align (.5,.5) xsize 1320 ysize 950 padding (54,36)
         vbox:
             spacing 10 xsize 1212
-            text u"SES   /   ChatGPT    ·    P6.0-beta3" size 48 color "#fff0c8"
+            text u"SES   /   ChatGPT    ·    P6.0-beta4" size 48 color "#fff0c8"
             text (u"Вход сохранён  ·  "+(dgsc["preferred"] or dgsc["model"] or u"модель выбирается автоматически") if dgsc["auth"] else u"Войди в ChatGPT через браузер") size 29 color "#97eee1"
             text u"Игровые реплики, состояние мира и фоновые задания отправляются в ChatGPT. Сетевой чат игроков отключён. Ключ SES здесь не нужен." size 25 color "#e3eced"
             hbox:
@@ -373,7 +373,11 @@ screen dgsc_cg_settings(note):
                     textbutton label_ style "dgsc_button" selected (cg.provider()==key_) action Return(("provider",key_))
             if cg.provider()=="wayward":
                 text (u"Сервер: "+cg.option("url",cg.DEFAULT_URL)) size 25 color "#e3eced"
-                textbutton u"Изменить адрес" style "dgsc_button" action Return("url")
+                hbox:
+                    spacing 12
+                    textbutton u"Изменить адрес" style "dgsc_button" action Return("url")
+                    textbutton u"Качество и модели…" style "dgsc_button" action Return("art")
+                text cg.quality_summary() size 23 color "#f2dfad"
             elif cg.provider()=="openai":
                 text u"Платный API отдельно от Plus. Ключ OPENAI_API_KEY задаётся вне игры; в настройки не записывается." size 25 color "#ffd598"
                 hbox:
@@ -403,11 +407,73 @@ label dgsc_cg_menu:
         $ dgsc_cg_choice = _return
         if dgsc_cg_choice == "check":
             $ dgsc_cg_note = _ai_run_bg(dg_ses_link.dg_ses_cg.test) or u"Проверь подключение."
+        elif dgsc_cg_choice == "art":
+            call dgsc_cg_art_menu
         elif dgsc_cg_choice == "url":
             $ dgsc_cg_url = renpy.input(u"Адрес Wayward", default=dg_ses_link.dg_ses_cg.option("url",dg_ses_link.dg_ses_cg.DEFAULT_URL), length=300)
             $ dgsc_cg_note = dg_ses_link.dg_ses_cg.configure("url",dgsc_cg_url)
         elif isinstance(dgsc_cg_choice,tuple) and len(dgsc_cg_choice)==2:
             $ dgsc_cg_note = dg_ses_link.dg_ses_cg.configure(*dgsc_cg_choice)
+        else:
+            return
+
+screen dgsc_cg_art_settings(note):
+    modal True
+    zorder 253
+    key "K_ESCAPE" action Return("back")
+    key "rollback" action NullAction()
+    $ cg = dg_ses_link.dg_ses_cg
+    add Solid("#081820fa")
+    frame:
+        background Solid("#14313b") align (.5,.5) xsize 1460 padding (45,35)
+        vbox:
+            spacing 14 xsize 1370
+            text u"Качество CG · Wayward" size 40 color "#fff0c8"
+            hbox:
+                spacing 12
+                for quality_, title_ in (("server",u"Как на сервере"),("balanced",u"Баланс · 28"),("high",u"Качество · 36"),("custom",u"Свои параметры")):
+                    textbutton title_ style "dgsc_button" text_size 22 selected (cg.option("quality","balanced")==quality_) action Return(("quality",quality_))
+            text cg.quality_summary() size 26 color "#e3eced"
+            hbox:
+                spacing 12
+                textbutton (u"Шаги: %s"%cg.option("steps",28)) style "dgsc_button" action Return(("edit","steps"))
+                textbutton (u"CFG: %s"%cg.option("cfg",5.5)) style "dgsc_button" action Return(("edit","cfg"))
+                textbutton (u"Ускоряющая LoRA: %s"%cg.option("speed_strength",0.0)) style "dgsc_button" action Return(("edit","speed_strength"))
+            text (u"Checkpoint: "+(cg.option("checkpoint","") or u"как на сервере")) size 25 color "#e3eced"
+            textbutton u"Имя checkpoint…" style "dgsc_button" action Return(("edit","checkpoint"))
+            text (u"Художественная LoRA: "+(cg.option("art_lora","") or u"выключена")) size 25 color "#e3eced"
+            hbox:
+                spacing 12
+                textbutton u"Имя LoRA…" style "dgsc_button" action Return(("edit","art_lora"))
+                textbutton (u"Сила: %s"%cg.option("art_strength",0.65)) style "dgsc_button" action Return(("edit","art_strength"))
+                textbutton u"Отключить" style "dgsc_button" action Return(("art_lora",""))
+            text (u"Оригинальный портрет (только F8, один видимый герой): "+(cg.option("reference","") or u"выключен")) size 22 color "#e3eced"
+            hbox:
+                spacing 12
+                textbutton u"Имя файла…" style "dgsc_button" action Return(("edit","reference"))
+                textbutton u"Сбросить" style "dgsc_button" action Return(("reference",""))
+            text u"Имена файлов без пути. Художественная LoRA и портрет требуют арт-патч Wayward; портрет — также рабочий IPAdapter FaceID. Только собственные или разрешённые оригинальные материалы." size 22 color "#e3eced"
+            hbox:
+                spacing 12
+                textbutton u"Проверить подключение" style "dgsc_button" action Return("check")
+                textbutton u"Назад" style "dgsc_button" action Return("back")
+            text note size 23 color "#ffd598"
+
+label dgsc_cg_art_menu:
+    $ dgsc_art_note = u""
+    while True:
+        call screen dgsc_cg_art_settings(dgsc_art_note)
+        $ dgsc_art_choice = _return
+        if dgsc_art_choice == "check":
+            $ dgsc_art_note = _ai_run_bg(dg_ses_link.dg_ses_cg.test) or u"Проверь подключение."
+        elif isinstance(dgsc_art_choice,tuple) and len(dgsc_art_choice)==2:
+            if dgsc_art_choice[0] == "edit":
+                $ dgsc_art_field = dgsc_art_choice[1]
+                $ dgsc_art_default = dg_ses_link.dg_ses_cg.NUMBERS.get(dgsc_art_field,(0,0,""))[2]
+                $ dgsc_art_value = renpy.input(u"Значение (пусто отключает файл)", default=u"%s"%dg_ses_link.dg_ses_cg.option(dgsc_art_field,dgsc_art_default), length=120)
+                $ dgsc_art_note = dg_ses_link.dg_ses_cg.configure(dgsc_art_field,dgsc_art_value)
+            else:
+                $ dgsc_art_note = dg_ses_link.dg_ses_cg.configure(*dgsc_art_choice)
         else:
             return
 
